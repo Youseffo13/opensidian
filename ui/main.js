@@ -11307,23 +11307,28 @@ function canvasTok() {
    (no folder rename/delete/copy/move command, no clipboard write, no file-manager handler, no bases) are listed
    disabled with the reason, as the other explorer menus do. */
 const CV_FOLDERMENU_FULL = true;
+async function createNoteInDir(dir) {
+  if (!state) return;
+  const g = fg();
+  await flushSave(g);
+  let name = (dir ? dir + "/" : "") + "Untitled", r = await createNote(name);
+  for (let i = 1; r === "exists" && i < 100; i++) { name = (dir ? dir + "/" : "") + "Untitled " + i; r = await createNote(name); }
+  if (r !== "ok") return;
+  await refreshTree();
+  g.tabs.push(mkTab(name));
+  g.active = g.tabs.length - 1;
+  await loadActive(g);
+}
+function explorerCreateItems(item, f) {
+  const dir = String(f || "").replace(/^\/+|\/+$/g, "");
+  item(I18N.m("New note"), () => createNoteInDir(dir));
+  item(I18N.m("New folder"), () => { $("fnew").hidden = false; $("fname").value = dir ? dir + "/" : ""; $("fname").focus(); });
+  if (CANVAS && CANVAS.isRegistered()) item(I18N.m("New canvas"), () => cmdNewCanvas(dir));   // #579: the menu is there without Canvas too
+  item(I18N.m("New base"), null, "Missing subsystem: bases (.base files) are not implemented");
+}
 function folderMenuFull(item, sep, f) {
   const dir = String(f || "").replace(/^\/+|\/+$/g, "");
-  item(I18N.m("New note"), async () => {
-    if (!state) return;
-    const g = fg();
-    await flushSave(g);
-    let name = (dir ? dir + "/" : "") + "Untitled", r = await createNote(name);
-    for (let i = 1; r === "exists" && i < 100; i++) { name = (dir ? dir + "/" : "") + "Untitled " + i; r = await createNote(name); }
-    if (r !== "ok") return;
-    await refreshTree();
-    g.tabs.push(mkTab(name));
-    g.active = g.tabs.length - 1;
-    await loadActive(g);
-  });
-  item(I18N.m("New folder"), () => { $("fnew").hidden = false; $("fname").value = dir ? dir + "/" : ""; $("fname").focus(); });
-  if (CANVAS && CANVAS.isRegistered()) item(I18N.m("New canvas"), () => cmdNewCanvas(f));   // #579: the menu is there without Canvas too
-  item(I18N.m("New base"), null, "Missing subsystem: bases (.base files) are not implemented");
+  explorerCreateItems(item, f);
   sep();
   item(I18N.m("Make a copy"), null, "Missing subsystem: no folder copy command in the backend");
   item(I18N.m("Move folder to..."), () => openMoveManyModal([dir]));   // #579: composed from the per-file moves (fopsMove)
@@ -11337,6 +11342,19 @@ function folderMenuFull(item, sep, f) {
   sep();
   item(I18N.m("Rename..."), () => fopsRename(dir));        // #579
   item(I18N.m("Delete"), () => fopsAskDelete([dir]));      // #579: one confirmation, files to .trash, emptied folders removed
+}
+function treePaneMenu(e) {                 // right-click empty space in the file explorer: root creation + plugin items
+  e.preventDefault();
+  e.stopPropagation();
+  closeMenu();
+  treeSelClear();
+  const m = document.createElement("div");
+  m.className = "ctxmenu";
+  const { item } = bmMenuItems(m);
+  explorerCreateItems(item, "");
+  m.dataset.mt = "treepane:";
+  if (PMENU && PMENU.folderMenu) PMENU.folderMenu(m, "");   // workspace "file-menu" rows for the root TFolder
+  placeMenu(m, e.clientX, e.clientY);
 }
 function folderMenu(e, f) {                 // right-click an explorer folder row: New canvas in that folder
   if (treeMultiMenu(e, f)) return;          // #579: a folder in a multi selection opens the SELECTION menu
@@ -13160,6 +13178,11 @@ $("newfolderbtn").onclick = () => {
   const box = $("fnew");
   box.hidden = !box.hidden;
   if (!box.hidden) { $("fname").value = ""; $("fname").focus(); }
+};
+$("tree").oncontextmenu = e => {
+  if (!state) return;
+  if (e.target instanceof Element && e.target.closest(".trow")) return;
+  treePaneMenu(e);
 };
 $("fname").onkeydown = async e => {
   if (e.key !== "Enter") return;

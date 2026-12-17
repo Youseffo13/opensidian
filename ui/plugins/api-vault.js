@@ -441,6 +441,7 @@
       }
     }
     const vault = new Vault();
+    vroot.vault = vault;
     Object.assign(vault, {
       configDir: ".obsidian",
       getName() { return K.st.vaultName; },

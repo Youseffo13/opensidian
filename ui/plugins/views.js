@@ -1752,9 +1752,10 @@
         const f = files.get(name + ".md");
         return f instanceof TFile ? menuHook("file-menu", m, [f, source || "file-explorer-context-menu", null]) : 0;
       },
-      /* an explorer FOLDER row: "file-menu" with its TFolder (templater "Create new note from template") */
+      /* an explorer FOLDER row (or "" / "/" for the vault root): "file-menu" with its TFolder (templater "Create new note from template") */
       folderMenu(m, path) {
-        const f = files.get(normalizePath(String(path || "")));
+        const n = normalizePath(String(path || ""));
+        const f = n === "/" ? vault.getRoot() : files.get(n);
         return f instanceof K.TFolder ? menuHook("file-menu", m, [f, "file-explorer-context-menu", null]) : 0;
       },
       /* host (#37, an OMenu builder): the core editor menu being built — the plugin rows join it
