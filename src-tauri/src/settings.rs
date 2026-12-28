@@ -51,8 +51,13 @@ const BACKED: &[(&str, &str, &str)] = &[
     // Obsidian. It is gone: its colours ship as theme files the row above
     // selects, so that row goes back to Obsidian's inert status line and the
     // pane publishes exactly one theme control. "Base color scheme" one row
-    // above stays disabled: that is the MODE axis and its control is Ctrl+P.
+    // above is the MODE axis (#643, next entry), not a second theme picker.
     ("appearance", "Themes", "cssTheme"),
+    // issue #643: Appearance > "Base color scheme" is live on ~/.opensidian.json "theme"
+    // ("system" = Adapt to system, also the absent key | "light" | "dark"; main.rs get_theme /
+    // set_theme, CONFIG_KEYS above). Its control is ui/main.js baseSchemeCtl; Adapt to system
+    // follows the OS live (src/oscolor.rs on Linux, the webview media query elsewhere).
+    ("appearance", "Base color scheme", "theme"),
     // themefs R3. Obsidian's Appearance > CSS snippets row manages the vault's
     // .obsidian/snippets/*.css toggles, persisted in the VAULT's own
     // appearance.json "enabledCssSnippets" array (T3) — a vault file, not a
@@ -65,6 +70,9 @@ const BACKED: &[(&str, &str, &str)] = &[
     // key, default off). main.rs reads it on every reading render and writes it
     // by merge (strict_line_breaks / set_strict_line_breaks); APP_KEYS below.
     ("editor", "Strict line breaks", "strictLineBreaks"),
+    // issue #657: Editor > Advanced "Vim key bindings", the VAULT's app.json "vimMode"
+    // (main.rs vim_mode / set_vim_mode, absent = off); live on every editor via ui/main.js vimCtl.
+    ("editor", "Vim key bindings", "vimMode"),
     // goal fold-heading (RECON R4): Editor > Display "Fold heading", the VAULT's app.json
     // "foldHeading" (main.rs fold_heading_in / set_fold_heading, absent = ON). "Fold indent"
     // one row below stays keyless (operator: only the fold heading); APP_KEYS below.
@@ -112,7 +120,7 @@ const BACKED: &[(&str, &str, &str)] = &[
 /// Keys that back a settings row and live in the VAULT's .obsidian/app.json,
 /// read and merge-written by main.rs (app_bool_in / set_app_bool_in).
 /// `app_keys_are_all_touched_by_main` pins this list to the source.
-pub const APP_KEYS: &[&str] = &["strictLineBreaks", "propertiesInDocument", "foldHeading"];
+pub const APP_KEYS: &[&str] = &["strictLineBreaks", "propertiesInDocument", "foldHeading", "vimMode"];
 
 /// Keys that back a settings row but live in the VAULT's .obsidian/appearance.json
 /// (Obsidian's file, byte-wise round-trip — src-tauri/src/themefs.rs), not in
@@ -486,6 +494,16 @@ pub const CORE_REL: &str = ".obsidian/core-plugins.json";
 /// issue #115: the Daily notes core plugin's options — stock's file and keys (format / folder / template /
 /// autorun), read and merged like the two above (ui/main.js DN block, ui/plugins/settings.js pane)
 pub const DAILY_REL: &str = ".obsidian/daily-notes.json";
+/// goal tpl-ui: the Templates core plugin's options, stock's file and keys (folder, dateFormat, timeFormat)
+pub const TEMPLATES_REL: &str = ".obsidian/templates.json";
+/// goal tpl-parity: the Templater core plugin's options — the community Templater 2.26.0 data.json keys (so its
+/// data.json imports 1:1), minus the keys of the unsupported custom-JS features (user scripts, system commands,
+/// startup templates). The trigger itself is NOT here: it is device-only (app store), as stock keeps it in localStorage.
+pub const TEMPLATER_REL: &str = ".obsidian/templater.json";
+/// the most rows a Templater list setting holds (folder / regex templates, hotkeys, excluded folders)
+pub const TEMPLATER_ROWS: usize = 200;
+/// the longest file regex we store (the matcher compiles it with size limits too: tplcmd::bounded_regex)
+pub const TEMPLATER_REGEX_MAX: usize = 1024;
 /// File recovery core plugin (stock 1.13.7 RECON A2): {"intervalMinutes":N,"keepDays":N}, read by filehist.rs
 pub const FILE_RECOVERY_REL: &str = ".obsidian/file-recovery.json";
 /// goal excal-settings: the Excalidraw core plugin's options (Settings > Core plugins > Excalidraw), keyed like the
@@ -511,6 +529,8 @@ fn vcfg_rel(file: &str) -> Result<&'static str, String> {
         "canvas" => Ok(CANVAS_REL),
         "core-plugins" => Ok(CORE_REL),
         "daily-notes" => Ok(DAILY_REL),
+        "templates" => Ok(TEMPLATES_REL),
+        "templater" => Ok(TEMPLATER_REL),
         "file-recovery" => Ok(FILE_RECOVERY_REL),
         "excalidraw" => Ok(EXCAL_REL),
         "hotkeys" => Ok(HOTKEYS_REL),
@@ -534,6 +554,12 @@ fn vcfg_key_ok(file: &str, k: &str, v: &serde_json::Value) -> Result<(), String>
         // goal excal-core: the Excalidraw core plugin switch (off unless true). Its "Allow network access" is NOT a
         // vault key here: a vault file is attacker-shippable, so the network grant needs the app-side consent too
         ("core-plugins", "excalidraw") => v.is_boolean(),
+        // goal bases-p2: the Bases core plugin switch, OUR key "os-bases" (goal dfon: no key = on, false = off; the UI
+        // never reads stock's own "bases" key). Its remote-content grant is NOT a vault key (D-1, app-side basesnet.rs)
+        ("core-plugins", "os-bases") => v.is_boolean(),
+        // #708 (agent-core): the Agent core plugin switch, ui/plugins/settings.js setAgentChatOn. A bool only; Rust reads
+        // the same key (agentchat::cfg::CORE_PLUGIN / plugin_on: only an explicit true is on) and refuses every Agent write while off
+        ("core-plugins", "agent-chat") => v.is_boolean(),
         // File recovery (RECON A2; gates FR-ENTRY-13, FR-STORE-08): numbers as the settings field parses them, never
         // strings: "1e2" = 100, a fraction ("0.25") as typed, and keepDays 0 = the BLANK History length stock writes
         // (read back as the 7 d default, filehist::Settings::from_json); negative / non-finite / over the cap = refused
@@ -545,6 +571,42 @@ fn vcfg_key_ok(file: &str, k: &str, v: &serde_json::Value) -> Result<(), String>
         ("daily-notes", "folder") | ("daily-notes", "template") => v.as_str().is_some_and(daily_rel_ok),
         ("daily-notes", "format") => v.as_str().is_some_and(|s| s.len() <= 256 && !s.contains('\0')),
         ("daily-notes", "autorun") => v.is_boolean(),
+        // goal tpl-ui: templates.json (stock keys). The folder is a vault-relative path like daily-notes' (no "..",
+        // hidden component, "\\", NUL); the formats are moment patterns. NOTHING that turns on automatic rendering
+        // lives in a vault file: the triggers are app-side (ls_set "<vault id>-templates"), so a synced vault cannot
+        // enable them.
+        ("templates", "folder") => v.as_str().is_some_and(daily_rel_ok),
+        ("templates", "dateFormat") | ("templates", "timeFormat") => v.as_str().is_some_and(|s| s.len() <= 256 && !s.contains('\0')),
+        ("core-plugins", "templates") => v.is_boolean(),
+        // goal tpl-parity: templater.json = Templater 2.26.0 data.json keys. Paths are vault-relative (daily_rel_ok);
+        // lists are capped at TEMPLATER_ROWS; a file regex is only stored text here (<= TEMPLATER_REGEX_MAX bytes) and
+        // compiled with size limits when a new note is matched. None of these keys can turn rendering on: the trigger
+        // is device-only (app store), and the unsupported custom-JS keys (user_scripts_folder, templates_pairs,
+        // startup_templates, shell_path, command_timeout, intellisense_render) are not ours to write.
+        ("templater", "templates_folder") => v.as_str().is_some_and(daily_rel_ok),
+        ("templater", "trigger_on_file_creation_mode") => one_of(&["none", "folder", "regex"]),
+        ("templater", "auto_jump_to_cursor") | ("templater", "jump_to_cursor_after_file_name")
+        | ("templater", "syntax_highlighting") | ("templater", "syntax_highlighting_mobile") => v.is_boolean(),
+        ("templater", "data_version") => v.as_u64() == Some(2),
+        ("templater", "enabled_templates_hotkeys") | ("templater", "ignore_folders_on_creation") => v
+            .as_array()
+            .is_some_and(|a| a.len() <= TEMPLATER_ROWS && a.iter().all(|x| x.as_str().is_some_and(daily_rel_ok))),
+        ("templater", "folder_templates") => v.as_array().is_some_and(|a| {
+            a.len() <= TEMPLATER_ROWS
+                && a.iter().all(|r| {
+                    r.as_object().is_some_and(|o| o.len() == 2)
+                        && r.get("folder").and_then(|x| x.as_str()).is_some_and(daily_rel_ok)
+                        && r.get("template").and_then(|x| x.as_str()).is_some_and(daily_rel_ok)
+                })
+        }),
+        ("templater", "file_templates") => v.as_array().is_some_and(|a| {
+            a.len() <= TEMPLATER_ROWS
+                && a.iter().all(|r| {
+                    r.as_object().is_some_and(|o| o.len() == 2)
+                        && r.get("regex").and_then(|x| x.as_str()).is_some_and(|s| s.len() <= TEMPLATER_REGEX_MAX && !s.contains('\0'))
+                        && r.get("template").and_then(|x| x.as_str()).is_some_and(daily_rel_ok)
+                })
+        }),
         // goal excal-settings: the options of the community Excalidraw plugin that apply to the core plugin (same
         // names). Folder / template: vault-relative paths, as daily-notes (no "..", hidden component, "\\", NUL);
         // the new file itself is still created through excal_io (vault-confined, O_EXCL). Name parts: one path
@@ -596,6 +658,15 @@ fn core_from_array(a: &[serde_json::Value]) -> serde_json::Value {
         o.insert(id.to_string(), true.into());
     }
     serde_json::Value::Object(o)
+}
+
+/// goal dfon (operator 2026-12-27, partly reverting defaults-off): a core plugin switch read with the SAME rule as
+/// the UI's boot read (CORE_SPLIT.vaultOn / templates.js): a boolean in core-plugins.json is respected (a legacy
+/// array = listed on, a legacy id not listed = off), anything else — no file, no key, a non-boolean, an unreadable
+/// file (the UI's vinv(...).catch(() => ({}))) — is the plugin's default. Used where Rust acts on its own, so Rust
+/// and the Core plugins switch never disagree. It is NOT a consent gate: what runs on its own keeps its own gate.
+pub fn core_switch(root: &std::path::Path, key: &str, default_on: bool) -> bool {
+    vcfg_load(root, CORE_REL).ok().and_then(|v| v.get(key).and_then(serde_json::Value::as_bool)).unwrap_or(default_on)
 }
 
 /// the whole file as an object; absent / empty = {}; a legacy core-plugins.json array = core_from_array;
@@ -760,7 +831,37 @@ mod tests {
         // 19 -> 20 on Linux, 18 -> 19 elsewhere (goal fold-heading): Editor > "Fold heading" is live on
         // app.json foldHeading (default on); "Fold indent" stays keyless. Recorded in
         // /workspace/goal/fold-heading/progress.md.
-        assert_eq!(enabled, 19 + WC_ROW, "enabled-row count changed — say why in progress.md (R30)");
+        // 20 -> 21 on Linux, 19 -> 20 elsewhere (issue #643): Appearance > "Base color scheme" is live
+        // on ~/.opensidian.json "theme" (Adapt to system / Light / Dark). Recorded in
+        // /workspace/goal/i643/progress.md.
+        // 21 -> 22 on Linux, 20 -> 21 elsewhere (issue #657): Editor > Advanced "Vim key bindings" is
+        // live on app.json vimMode (default off). Recorded in /workspace/goal/vim-657/progress.md.
+        assert_eq!(enabled, 21 + WC_ROW,"enabled-row count changed — say why in progress.md (R30)");
+    }
+
+    /// issue #657: Editor > Advanced "Vim key bindings" is live on app.json vimMode (toggle, default
+    /// off) through ui/main.js vimCtl
+    #[test]
+    fn vim_key_bindings_row_is_live_on_app_json_vim_mode() {
+        let r = rows().iter().find(|r| r.tab == "editor" && r.label == "Vim key bindings").expect("no Vim key bindings row");
+        assert_eq!((r.section, r.control, r.default_shown, r.key, r.enabled), (Some("Advanced"), Control::Toggle, "off", Some("vimMode"), true));
+        assert!(APP_KEYS.contains(&"vimMode"));
+        let ui = include_str!("../../ui/main.js");
+        assert!(ui.contains("if (r.key === \"vimMode\") return vimCtl();"), "the row's control is the live vimCtl toggle");
+        assert!(ui.contains("inv(\"set_vim_mode\", { on: want })") && ui.contains("Ed.setVim(vimOn)"), "vimCtl writes app.json and switches every view live");
+    }
+
+    /// issue #643: Appearance > "Base color scheme" is live (no longer an inert "Adapt to system"
+    /// label) on the global "theme" key, through ui/main.js baseSchemeCtl -> setThemePref
+    #[test]
+    fn base_color_scheme_row_is_live_on_the_theme_key() {
+        let r = rows().iter().find(|r| r.tab == "appearance" && r.label == "Base color scheme").expect("no Base color scheme row");
+        assert_eq!((r.control, r.default_shown, r.key, r.enabled), (Control::Dropdown, "Adapt to system", Some("theme"), true));
+        assert!(CONFIG_KEYS.contains(&"theme"));
+        let ui = include_str!("../../ui/main.js");
+        assert!(ui.contains("if (r.key === \"theme\") return baseSchemeCtl();"), "the row's control is baseSchemeCtl");
+        assert!(ui.contains("const BASE_SCHEMES = [[\"system\", \"Adapt to system\"], [\"light\", \"Light\"], [\"dark\", \"Dark\"]];"), "stock's three entries, stock's order");
+        assert!(ui.contains("setThemePref(k);") && ui.contains("inv(\"set_theme\", { theme: \"system\" })"), "the pick does not reach set_theme");
     }
 
     /// goal fold-heading (RECON R4): Editor > Display "Fold heading" is live on app.json foldHeading
@@ -1027,6 +1128,13 @@ mod tests {
         assert_eq!(v, serde_json::json!({"canvas": false, "audio-recorder": true, "excalidraw": true}));
         assert!(vcfg_in(&root, &req("core-plugins", Some(serde_json::json!({"excalidraw": "yes"})))).is_err());
         assert!(vcfg_in(&root, &req("excalidraw", Some(serde_json::json!({"allowNetwork": true})))).is_err());
+        // goal bases-p2: the Bases switch is a bool too; its remote grant never lives in a vault file
+        let v = vcfg_in(&root, &req("core-plugins", Some(serde_json::json!({"os-bases": true})))).unwrap();
+        assert_eq!(v["os-bases"], serde_json::json!(true));
+        // a stock vault's own "bases": true (stock default) is NOT our switch: refused as an unknown key
+        assert!(vcfg_in(&root, &req("core-plugins", Some(serde_json::json!({"bases": true})))).is_err());
+        assert!(vcfg_in(&root, &req("core-plugins", Some(serde_json::json!({"os-bases": "on"})))).is_err());
+        assert!(vcfg_in(&root, &req("core-plugins", Some(serde_json::json!({"basesNet": true})))).is_err());
         // goal fhmig FR-MIG-05/06: a legacy ARRAY file (older stock) reads as stock reads it — listed = on, a legacy id
         // not listed = off, canvas (newer than the array format) at its default — and a switch writes it as an object
         std::fs::write(root.join(CORE_REL), "[\"file-explorer\",\"outline\"]").unwrap();
@@ -1163,5 +1271,82 @@ mod tests {
         assert!(vcfg_in(&root, &VaultCfg { file: "hotkeys".into(), patch: Some(serde_json::json!({"x:y": []})) }).is_err());
         assert_eq!(std::fs::read_to_string(root.join(HOTKEYS_REL)).unwrap(), hk);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /* #708: the Agent core plugin switch (setAgentChatOn: vinv("core-plugins", {"agent-chat": bool})) is persisted,
+       both ways, and read back by the same rule Rust gates the Agent with; a non-bool is refused, file untouched */
+    #[test]
+    fn vcfg_agent_chat_switch_persists_bool_only() {
+        let root = std::env::temp_dir().join(format!("opensidian-vcfg-agc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let req = |patch: serde_json::Value| VaultCfg { file: "core-plugins".into(), patch: Some(patch) };
+        let disk = || -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(root.join(CORE_REL)).unwrap()).unwrap() };
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        std::fs::write(root.join(CORE_REL), "{\"canvas\": true, \"graph\": true}").unwrap();
+        let v = vcfg_in(&root, &req(serde_json::json!({"agent-chat": true}))).unwrap();
+        assert_eq!(v, serde_json::json!({"canvas": true, "graph": true, "agent-chat": true}));
+        assert_eq!(disk(), v);
+        assert!(crate::agentchat::cfg::plugin_on(&vcfg_in(&root, &VaultCfg { file: "core-plugins".into(), patch: None }).unwrap()));
+        let v = vcfg_in(&root, &req(serde_json::json!({"agent-chat": false}))).unwrap();
+        assert_eq!(disk()["agent-chat"], serde_json::json!(false));
+        assert!(!crate::agentchat::cfg::plugin_on(&v));
+        let before = std::fs::read_to_string(root.join(CORE_REL)).unwrap();
+        for bad in [serde_json::json!("true"), serde_json::json!(1), serde_json::json!(null), serde_json::json!({})] {
+            assert!(vcfg_in(&root, &req(serde_json::json!({"agent-chat": bad.clone()}))).is_err(), "{bad} accepted");
+        }
+        assert_eq!(std::fs::read_to_string(root.join(CORE_REL)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /* #708 regression class: every core plugin row the Core plugins pane can switch (CORE_DESC in
+       ui/plugins/settings.js, persisted under CORE_KEY[id] or its id) and every literal key the UI writes with
+       vinv("core-plugins", {...}) must be accepted by vcfg as a bool (and refused as a string), else the switch toasts
+       "key ... is not ours to write" and never persists. Rows that persist elsewhere are listed with where. */
+    #[test]
+    fn vcfg_accepts_every_ui_core_plugin_switch() {
+        const NOT_VCFG: &[(&str, &str)] = &[
+            ("agent-access", "agent_set: app config ~/.opensidian.json, never a vault file"),
+            ("calendar", "ls_set <vault id>-calendar: app store"),
+        ];
+        let st = include_str!("../../ui/plugins/settings.js");
+        let block = |start: &str, end: &str| -> String {
+            let i = st.find(start).unwrap_or_else(|| panic!("{start} not found in settings.js")) + start.len();
+            st[i..i + st[i..].find(end).unwrap()].to_string()
+        };
+        let ids: Vec<String> = block("const CORE_DESC = {", "\n  };")
+            .lines()
+            .filter_map(|l| l.trim().split_once(':').map(|(k, _)| k.trim().trim_matches('"').to_string()))
+            .filter(|k| !k.is_empty() && !k.starts_with("//"))
+            .collect();
+        assert!(ids.len() >= 10 && ids.iter().any(|i| i == "agent-chat"), "CORE_DESC parse: {ids:?}");
+        let core_key: std::collections::HashMap<String, String> = block("const CORE_KEY = {", "}")
+            .split(',')
+            .filter_map(|kv| kv.split_once(':').map(|(k, v)| (k.trim().trim_matches('"').to_string(), v.trim().trim_matches('"').to_string())))
+            .collect();
+        assert_eq!(block("const AGENT_CHAT = \"", "\""), crate::agentchat::cfg::CORE_PLUGIN);
+        for (id, _) in NOT_VCFG {
+            assert!(ids.iter().any(|i| i == id), "stale NOT_VCFG entry {id}");
+        }
+        let mut keys: Vec<String> = ids
+            .iter()
+            .filter(|id| !NOT_VCFG.iter().any(|(n, _)| n == id))
+            .map(|id| core_key.get(id).cloned().unwrap_or_else(|| id.clone()))
+            .collect();
+        // literal keys of every vinv("core-plugins", { k: ... }) write in the UI sources
+        for src in [st, include_str!("../../ui/main.js"), include_str!("../../ui/filerec.js"), include_str!("../../ui/templates.js")] {
+            for w in src.split("vinv(\"core-plugins\", {").skip(1) {
+                let k = w.split(':').next().unwrap().trim();
+                if !k.starts_with('[') {
+                    keys.push(k.trim_matches('"').to_string());
+                }
+            }
+        }
+        for k in &keys {
+            for b in [true, false] {
+                assert!(vcfg_key_ok("core-plugins", k, &serde_json::json!(b)).is_ok(), "core plugin switch {k:?}={b} refused by vcfg");
+            }
+            assert!(vcfg_key_ok("core-plugins", k, &serde_json::json!("true")).is_err(), "{k:?} accepts a string");
+        }
     }
 }

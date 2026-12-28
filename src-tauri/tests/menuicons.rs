@@ -71,20 +71,21 @@ var document = {
 fn menu_icon_registry_covers_every_requested_mapping() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { createElement() { throw new Error('DOM not expected'); } };");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     if let Some(e) = ctx.exception() { panic!("ui/icons.js did not load: {}", e.to_str()); }
 
     let mappings: &[(&str, &str)] = &[
-        ("newNote", "square-pen"), ("newFolder", "folder-open"), ("newCanvas", "layout-dashboard"),
+        ("newNote", "edit"), ("newFolder", "folder-open"), ("newCanvas", "layout-dashboard"),
         ("newBase", "layout-list"), ("tag", "tag"), ("tags", "tags"), ("properties", "tags"),
         ("openInNewTab", "file-plus"), ("openToRight", "separator-vertical"), ("bookmark", "bookmark"),
-        ("fileVersionHistory", "file-clock"), ("rename", "pen-line"), ("delete", "trash"),
-        ("readingView", "book-open"), ("sourceMode", "code-xml"), ("splitRight", "separator-vertical"),
+        ("fileVersionHistory", "history"), ("rename", "edit-3"), ("delete", "trash-2"),
+        ("readingView", "book-open"), ("sourceMode", "code-2"), ("splitRight", "separator-vertical"),
         ("splitDown", "separator-horizontal"), ("moveFileTo", "folder-tree"), ("backlinksInDocument", "link"),
-        ("mergeFile", "git-merge"), ("addFileProperty", "circle-plus"), ("exportPdf", "file-down"),
+        ("mergeFile", "git-merge"), ("addFileProperty", "plus-circle"), ("exportPdf", "file-down"),
         ("find", "file-search"), ("replace", "file-search"), ("findAndReplace", "file-search"),
-        ("copyPath", "clipboard"), ("openLinkedView", "link-interlocked"), ("revealFileInNavigation", "folder-open"),
-        ("addLink", "link-interlocked"), ("addExternalLink", "external-link"), ("format", "paintbrush"),
+        ("copyPath", "clipboard"), ("openLinkedView", "link"), ("revealFileInNavigation", "folder-open"),
+        ("addLink", "link"), ("addExternalLink", "external-link"), ("format", "paintbrush"),
         ("bold", "bold"), ("italic", "italic"), ("strikethrough", "strikethrough"), ("highlight", "highlighter"),
         ("code", "code-xml"), ("math", "sigma"), ("comment", "percent"), ("clearFormatting", "eraser"),
         ("bulletList", "list"), ("numberedList", "list-ordered"), ("taskList", "square-check-big"),
@@ -92,19 +93,24 @@ fn menu_icon_registry_covers_every_requested_mapping() {
         ("heading4", "heading-4"), ("heading5", "heading-5"), ("heading6", "heading-6"),
         ("bodyText", "text-align-start"), ("quote", "quote"), ("footnote", "file-pen-line"),
         ("table", "table"), ("callout", "quote"), ("horizontalRule", "minus"), ("codeBlock", "code"),
-        ("mathBlock", "square-sigma"), ("pasteAsPlainText", "clipboard-type"), ("selectAll", "square-dashed"),
+        ("mathBlock", "square-sigma"), ("pasteAsPlainText", "clipboard-type"), ("selectAll", "box-select"),
         // the newest requested mappings
         ("addAnnotation", "sticky-note"), ("canvasAddNote", "file-text"), ("canvasAddMedia", "file-image"),
         ("canvasCreateGroup", "group"), ("paragraph", "pilcrow"), ("insert", "list-plus"),
-        ("openNewWindow", "picture-in-picture-2"), ("showInSystemExplorer", "external-link"),
+        ("openNewWindow", "picture-in-picture-2"), ("showInSystemExplorer", "arrow-up-right"),
         ("propTags", "tags"),
-        // the settings left nav
-        ("settingsGeneral", "circle-user"), ("settingsAppearance", "palette"), ("settingsInterface", "monitor"),
-        ("settingsEditor", "pen-line"), ("settingsFilesLinks", "folder-cog"), ("settingsHotkeys", "command"),
-        ("settingsKeychain", "key"), ("settingsCorePlugins", "toy-brick"), ("settingsCommunityPlugins", "puzzle"),
-        ("settingsSecurity", "shield"), ("settingsCalendar", "calendar-days"), ("settingsCanvas", "layout-dashboard"),
-        ("settingsDailyNotes", "calendar"), ("settingsFileRecovery", "rotate-cw-clock"),
-        ("settingsExcalidraw", "pencil"), ("settingsMcp", "bot"),
+        // goal pr619-merge: the Templater folder row (#620, merged after this PR was opened)
+        ("newNoteFromTemplate", "copy"),
+        // goal pr619-2 all-menus: every row wears the svg class stock 1.13.7 shows on it (black-box DOM census,
+        // class names only); renamed upstream names (edit-3, code-2, plus-circle, box-select, grid, globe-2) are
+        // the 1.94.0 alias files, same geometry as their canonical names
+        ("copy", "copy"), ("makeCopy", "files"), ("paste", "clipboard-check"), ("edit", "edit"), ("editLabel", "edit"),
+        ("snapGrid", "grid"), ("openInDefaultApp", "arrow-up-right"), ("openLinkInDefaultBrowser", "globe-2"),
+        ("convertFile", "file-input"), ("canvasAddCard", "sticky-note"), ("copyUrl", "link"), ("remove", "trash-2"),
+        ("editLink", "text-cursor-input"), ("moveToNewWindow", "picture-in-picture"), ("removeImage", "image-minus"),
+        ("searchInFolder", "folder-search"),
+        // the settings left nav keeps its own #604 table (SNAV_ICON) — asserted by
+        // the_settings_nav_keeps_its_604_glyphs below, not through MENU_ICON
     ];
     for (key, want) in mappings {
         let got = ev(&ctx, &format!("menuIconName({})", serde_json::to_string(key).unwrap()));
@@ -120,6 +126,8 @@ fn menu_icon_registry_covers_every_requested_mapping() {
     assert!(delete_svg.contains(r#"stroke-width="1.75""#), "{delete_svg}");
     assert!(delete_svg.contains("os-lucide-icon"), "{delete_svg}");
     assert!(delete_svg.contains("lucide-trash"), "{delete_svg}");
+    // goal pr619-merge: no whitespace text nodes between the glyph elements (a row's textContent stays its bare title)
+    assert!(!delete_svg.contains("> <"), "whitespace between the svg elements: {delete_svg}");
 
     let missing = ev(&ctx, r#"Object.keys(MENU_ICON).filter(k => !SVG_ICON["lucide-" + MENU_ICON[k]]).join(",")"#);
     assert_eq!(missing, "", "MENU_ICON keys without registered Lucide geometry");
@@ -133,6 +141,7 @@ fn menu_icon_registry_covers_every_requested_mapping() {
 fn omenu_row_uses_the_shared_icon_element_and_keeps_its_title() {
     let ctx = javascriptcore::Context::new();
     install_dom(&ctx);
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     ctx.evaluate(&read("ui/menu.js"));
     if let Some(e) = ctx.exception() { panic!("menu.js did not load: {}", e.to_str()); }
@@ -175,6 +184,7 @@ fn editor_heading_rows_are_six_distinct_iconised_entries() {
     let ctx = javascriptcore::Context::new();
     install_dom(&ctx);
     ctx.evaluate("var I18N = { m: s => s, tk: (id, fb) => fb }; var navigator = { platform: 'Linux' };");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     ctx.evaluate(&read("ui/edmenu.js"));
     if let Some(e) = ctx.exception() { panic!("edmenu.js did not load: {}", e.to_str()); }
@@ -255,6 +265,7 @@ fn the_file_selection_menu_labels_are_localized_in_every_locale() {
 fn every_trash_row_is_destructive_and_every_other_row_is_not() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { createElement() { throw new Error('DOM not expected'); } };");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     if let Some(e) = ctx.exception() { panic!("ui/icons.js did not load: {}", e.to_str()); }
 
@@ -262,13 +273,13 @@ fn every_trash_row_is_destructive_and_every_other_row_is_not() {
         assert_eq!(ev(&ctx, &format!("menuIsDanger({})", serde_json::to_string(key).unwrap())), "true",
             "the {key} row must be a destructive row");
     }
-    for key in ["rename", "bookmark", "removeBookmark", "newNote", "copyPath", "revert"] {
+    for key in ["rename", "bookmark", "removeBookmark", "newNote", "copyPath", "revert", "removeImage"] {   // goal pr619-2: stock 1.13.7 draws Remove image (image-minus) in normal ink
         assert_eq!(ev(&ctx, &format!("menuIsDanger({})", serde_json::to_string(key).unwrap())), "false",
             "the {key} row must not be a destructive row");
     }
     // the trash rows and only those carry the trash glyph
-    assert_eq!(ev(&ctx, "menuIconName('delete')"), "trash");
-    assert_eq!(ev(&ctx, "menuIconName('remove')"), "trash");
+    assert_eq!(ev(&ctx, "menuIconName('delete')"), "trash-2");
+    assert_eq!(ev(&ctx, "menuIconName('remove')"), "trash-2");
 }
 
 #[test]
@@ -306,6 +317,7 @@ fn the_editor_submenu_headers_carry_their_own_glyphs() {
     let ctx = javascriptcore::Context::new();
     install_dom(&ctx);
     ctx.evaluate("var I18N = { m: s => s, tk: (id, fb) => fb }; var navigator = { platform: 'Linux' };");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     ctx.evaluate(&read("ui/edmenu.js"));
     if let Some(e) = ctx.exception() { panic!("edmenu.js did not load: {}", e.to_str()); }
@@ -334,6 +346,7 @@ fn the_note_properties_tags_use_the_shared_tags_glyph() {
     let ctx = javascriptcore::Context::new();
     install_dom(&ctx);
     ctx.evaluate("var window = { addEventListener() {}, removeEventListener() {} }; var Ed = {}; var I18N = { m: s => s };");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     ctx.evaluate(&read("ui/props-model.js"));
     ctx.evaluate(&read("ui/props.js"));
@@ -371,31 +384,43 @@ fn the_note_properties_tags_use_the_shared_tags_glyph() {
         "the property menu's Delete row is not a warning row");
 }
 #[test]
-fn the_settings_nav_has_one_lucide_glyph_per_entry() {
+fn the_settings_nav_keeps_its_604_glyphs() {
+    // goal pr619-merge (operator 2026-12-20): the menus take this PR's Lucide icons, the
+    // Settings sidebar keeps develop's #604/#605 icons. So this test pins develop's
+    // SNAV_ICON table (pane id -> lucide id, drawn by snavIconEl) instead of the PR's
+    // settings* semantic keys / navIconEl, which were not merged.
     let ctx = javascriptcore::Context::new();
-    ctx.evaluate("var window = {}; var document = { createElement() { throw new Error('DOM not expected'); } };");
+    ctx.evaluate("var window = {}; var document = { createElement() { throw new Error('DOM not expected'); } }");
+    ctx.evaluate("globalThis.DOMParser = globalThis.DOMParser || function () {};");   // goal pr619-merge: develop's #604 snav block builds its XML parser at load
     ctx.evaluate(&read("ui/icons.js"));
     if let Some(e) = ctx.exception() { panic!("ui/icons.js did not load: {}", e.to_str()); }
 
     let panes: &[(&str, &str)] = &[
-        ("general", "circle-user"), ("appearance", "palette"), ("interface", "monitor"),
-        ("editor", "pen-line"), ("fileslinks", "folder-cog"), ("hotkeys", "command"),
-        ("keychain", "key"), ("core", "toy-brick"), ("community", "puzzle"), ("security", "shield"),
-        ("core-calendar", "calendar-days"), ("core-canvas", "layout-dashboard"),
-        ("core-daily-notes", "calendar"), ("core-file-recovery", "rotate-cw-clock"),
-        ("core-excalidraw", "pencil"), ("agent", "bot"),
+        ("general", "lucide-sliders-horizontal"), ("appearance", "lucide-contrast"),
+        ("interface", "lucide-panels-top-left"), ("editor", "lucide-pencil-line"),
+        ("fileslinks", "lucide-link"), ("hotkeys", "lucide-keyboard"), ("keychain", "lucide-key-round"),
+        ("core", "lucide-package"), ("community", "lucide-plug"), ("security", "lucide-shield-check"),
+        ("core-calendar", "lucide-calendar"), ("core-canvas", "lucide-layout-dashboard"),
+        ("core-daily-notes", "lucide-file-text"), ("core-excalidraw", "lucide-pen-tool"),
+        ("core-file-recovery", "lucide-rotate-ccw-clock"), ("core-templates", "lucide-copy"),
+        ("agent", "lucide-workflow"),
     ];
     for (pane, glyph) in panes {
-        let out = ev(&ctx, &format!("menuIconName(SNAV_ICON[{}])", serde_json::to_string(pane).unwrap()));
+        let out = ev(&ctx, &format!("SNAV_ICON[{}]", serde_json::to_string(pane).unwrap()));
         assert_eq!(out, *glyph, "the settings nav entry {pane}");
+        let has = ev(&ctx, &format!("String(!!SVG_ICON[{}])", serde_json::to_string(glyph).unwrap()));
+        assert_eq!(has, "true", "the settings nav glyph {glyph} has no geometry");
     }
-    // both nav builders read the ONE table
-    assert!(read("ui/main.js").contains("navIconEl(SNAV_ICON[e.id])"), "ui/main.js does not draw the nav glyphs");
-    assert!(read("ui/plugins/settings.js").contains("navIconEl(key)"), "ui/plugins/settings.js does not draw the nav glyphs");
-    // the nav slot is the shared 16 px box at the shared 1.75 stroke
+    assert_eq!(ev(&ctx, "SNAV_ICON_PLUGIN"), "lucide-puzzle", "a community plugin tab without an icon");
+    assert_eq!(ev(&ctx, "String(Object.isFrozen(SNAV_ICON))"), "true", "SNAV_ICON must stay frozen");
+    // both nav builders keep the #604 element builder
+    assert!(read("ui/main.js").contains("d.insertBefore(snavIconEl(e.id), d.firstChild);"), "ui/main.js does not draw the #604 nav glyphs");
+    assert!(read("ui/plugins/settings.js").contains("snavIconEl(pane)"), "ui/plugins/settings.js does not draw the #604 nav glyphs");
+    assert!(!read("ui/icons.js").contains("const navIconEl"), "the PR's settings navIconEl was not merged");   // not "navIconEl =": develop's "const snavIconEl =" contains that substring
+    // the nav slot is develop's 16 px box at the 1.75 stroke
     let style = read("ui/style.css");
     assert!(style.contains(".snavi-icon { display: inline-flex; flex: 0 0 auto; width: var(--icon-m, 16px); height: var(--icon-m, 16px); margin-inline-end: 8px; color: var(--icon-color, var(--text-muted)) }"),
         "the settings nav icon slot is not the shared box");
-    assert!(style.contains(".snavi-icon > svg { width: var(--icon-m, 16px); height: var(--icon-m, 16px); display: block; stroke-width: var(--icon-m-stroke-width, 1.75) }"),
-        "the settings nav glyph is not the shared 16 px / 1.75 stroke box");
+    assert!(style.contains(".snavi-icon > svg { width: var(--icon-m, 16px); height: var(--icon-m, 16px); stroke-width: var(--icon-m-stroke-width, 1.75) }"),
+        "the settings nav glyph is not the 16 px / 1.75 stroke box");
 }

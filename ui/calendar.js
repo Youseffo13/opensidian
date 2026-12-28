@@ -284,9 +284,9 @@ var CAL = null;
       b.addEventListener("click", ev => { ev.preventDefault(); fn(); const x = document.querySelector('#rpane-cal [data-calf="' + f + '"]'); if (x) x.focus(); ut(); });
       return b;
     };
-    const prev = mkb("oscal-arrow oscal-prev", tk("cal-prev", "Previous Month"), [svg(["M15 18l-6-6 6-6"], 16)], () => step(-1), "prev");
+    const prev = mkb("oscal-arrow oscal-prev", tk("cal-prev", "Previous Month"), [svg(lucidePaths("chevron-left"), 16)], () => step(-1), "prev");
     const tday = mkb("oscal-today", "", [tk("cal-today", "Today")], () => { shown = M().startOf("month"); fdate = ""; render(); }, "today");
-    const next = mkb("oscal-arrow oscal-next", tk("cal-next", "Next Month"), [svg(["M9 18l6-6-6-6"], 16)], () => step(1), "next");
+    const next = mkb("oscal-arrow oscal-next", tk("cal-next", "Next Month"), [svg(lucidePaths("chevron-right"), 16)], () => step(1), "next");
     tday.addEventListener("keydown", ev => { if (ev.key === "Tab" && !ev.shiftKey) { const c = root.querySelector("td.oscal-day[tabindex='0']"); if (c) { ev.preventDefault(); c.focus(); ut(); } } });
     nav.append(prev, tday, next);
     head.append(title, nav);
@@ -644,6 +644,7 @@ var CAL = null;
     kept = a && a.tagName === "INPUT" && a.dataset.calsp && a.closest("#spage") ?
       { ctl: a.dataset.calsp, v: a.value, s: a.selectionStart, e: a.selectionEnd, t: performance.now() } : null;
   }
+  /*#census-fn*/
   function settingsTok() {
     let t = "";
     const ctr = d => { const b = d.getBoundingClientRect(); return Math.round(b.left + b.width / 2) + "," + Math.round(b.top + b.height / 2); };
@@ -661,6 +662,7 @@ var CAL = null;
   }
 
   /* ---- census (test / dev probe only; census.js) ---- */
+  /*#census-fn*/
   function tok() {
     const esc = s => String(s).replace(/[[\]|@,:]/g, "_");
     const ctr = e => { const b = e.getBoundingClientRect(); return Math.round(b.left + b.width / 2) + "," + Math.round(b.top + b.height / 2); };

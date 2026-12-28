@@ -27,7 +27,7 @@
    a blob: URL, read only once the card is on screen. */
 (function () {
   "use strict";
-  /* gh-icons #20: monochrome inline svg icons (drawn for this app, currentColor) in place of
+  /* BESPOKE glyphs (not Lucide) — gh-icons #20: monochrome inline svg icons (drawn for this app, currentColor) in place of
      text pictographs / emoji; class "gi" sizes them (style.css / plugins.css) */
   const I = d => '<svg class="gi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + d + "</svg>";
   const GI = {
@@ -786,6 +786,7 @@
 
   /* census: one token per painted card of the visible canvas view, the board's pan,
      the last external open. Read off the DOM, not off node state, where it can be. */
+  /*#census-fn*/
   function census(v) {
     if (!v || !v.canvas) return "";
     const esc = x => String(x == null ? "" : x).replace(/[[\]|@]/g, "_").replace(/\s+/g, " ").trim();

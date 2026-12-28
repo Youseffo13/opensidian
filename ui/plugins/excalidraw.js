@@ -253,7 +253,7 @@
       for (const ty of ["selectstart", "dragstart", "selectionchange"]) document.addEventListener(ty, rep, true);
       /* #578: Excalidraw's tooltip appears on a React pointerenter (no onChange), so a hover alone never republished
          [xth:] tt. Census builds only (the shipped title has no tokens): republish on hover in/out, same debounce */
-      if (window.__OS_CENSUS === true) for (const ty of ["pointerover", "pointerout"]) window.addEventListener(ty, rep, true);
+      if (/*#census*/window.__OS_CENSUS === true || /*#/census*/false) for (const ty of ["pointerover", "pointerout"]) window.addEventListener(ty, rep, true);
       document.addEventListener("selectionchange", () => { stp.sc++; }, true);
       /* per-step page errors (je=count:last message, 48 chars, [],| stripped): a throw inside an Excalidraw handler
          (e.g. the font registry) aborts the action silently; [jserr:] latches only the session's FIRST error */
@@ -263,10 +263,10 @@
     }
     const stp0 = () => ({ pv: null, pdS: "-", pu: 0, puS: "-", paS: "-", pdt: "-", wyc: 0, wyf: 0, wyo: 0, wyr: "-", sc: 0,pd: 0, pdIn: 0, pt: "-", md: 0, mt: "-", kd: 0, kdIn: 0, kt: "-", ka: "-", kk: "-", ss: 0, st: "-", dg: 0, dt: "-", wb: 0, wf: 0, je: 0, jm: "-" });
     let stp = stp0();
-    const stpTok = () => " [exis:pd=" + stp.pd + "/" + stp.pdIn + ",pt=" + stp.pt + ",md=" + stp.md + ",mt=" + stp.mt + ",kd=" + stp.kd + "/" + stp.kdIn +
-      ",kt=" + stp.kt + ",ka=" + stp.ka + ",kk=" + stp.kk + ",ss=" + stp.ss + ",sc=" + stp.sc + ",st=" + stp.st + ",dg=" + stp.dg + ",dt=" + stp.dt + ",wb=" + stp.wb + ",wf=" + stp.wf + ",pdt=" + stp.pdt + ">" + stp.pdS + ",wy=" + stp.wyc + "/" + stp.wyf + "/" + stp.wyo + ",wr=" + stp.wyr + ",pu=" + stp.pu + ":" + stp.puS + ",pa=" + stp.paS + ",je=" + stp.je + ":" + stp.jm + "]";
-    const inpTok = () => " [exin:pd=" + inp.pd + "/" + inp.pdIn + ",pt=" + inp.pdT + ",kd=" + inp.kd + "/" + inp.kdIn + ",kt=" + inp.kdT +
-      ",ka=" + inp.kdA + ",kk=" + inp.kdK + ",kb=" + inp.kdB + ",kdp=" + inp.kdDp + "]";
+    const stpTok = () => /*#census*/" [exis:pd=" + stp.pd + "/" + stp.pdIn + ",pt=" + stp.pt + ",md=" + stp.md + ",mt=" + stp.mt + ",kd=" + stp.kd + "/" + stp.kdIn +
+      ",kt=" + stp.kt + ",ka=" + stp.ka + ",kk=" + stp.kk + ",ss=" + stp.ss + ",sc=" + stp.sc + ",st=" + stp.st + ",dg=" + stp.dg + ",dt=" + stp.dt + ",wb=" + stp.wb + ",wf=" + stp.wf + ",pdt=" + stp.pdt + ">" + stp.pdS + ",wy=" + stp.wyc + "/" + stp.wyf + "/" + stp.wyo + ",wr=" + stp.wyr + ",pu=" + stp.pu + ":" + stp.puS + ",pa=" + stp.paS + ",je=" + stp.je + ":" + stp.jm + "]" + /*#/census*/"";
+    const inpTok = () => /*#census*/" [exin:pd=" + inp.pd + "/" + inp.pdIn + ",pt=" + inp.pdT + ",kd=" + inp.kd + "/" + inp.kdIn + ",kt=" + inp.kdT +
+      ",ka=" + inp.kdA + ",kk=" + inp.kdK + ",kb=" + inp.kdB + ",kdp=" + inp.kdDp + "]" + /*#/census*/"";
     const loadLog = { n: 0, last: "-" };   // diagnostic: loads and the element count each one parsed from disk ([exld:] census)
 
     /* the props that keep the editor offline (see header). Network-on props are added in ONE place
@@ -684,12 +684,20 @@
       /* #578 D3: a drawing on upstream's DEFAULT white (#ffffff / #fff, also what an absent value restores to) is
          shown on a transparent view background, so the editor root (= the note background of the theme) shows
          through in light and dark. Runtime appState only: snapshot() writes the file's own value back, so no file
-         changes. A colour the user picked is content and shows as is. */
+         changes. A colour the user picked is content and shows as is: the first background the user picks on this
+         mount (bgShimOut, from onChange) drops the shim, so a later pick of "transparent" is saved as transparent */
       bgShimIn(ap) {
         this.bgShim = null;
         const v = ap.viewBackgroundColor == null ? "#ffffff" : String(ap.viewBackgroundColor);
         if (/^#fff(fff)?$/i.test(v)) { this.bgShim = v; ap.viewBackgroundColor = "transparent"; }
         return ap;
+      }
+      /* #589 follow-up: once the loaded editor of THIS mount shows any background other than the shimmed
+         "transparent", the user changed it (load-time states are skipped: isLoading, or an api not yet committed),
+         so the value on screen is the user's and is saved as is. A theme switch never touches viewBackgroundColor */
+      bgShimOut(mid, st) {
+        if (!this.bgShim || !st || st.isLoading || this.apiMid !== mid || mid !== this.mid) return;
+        if (st.viewBackgroundColor !== "transparent") this.bgShim = null;
       }
       props0(theme) {
         const s = this.scene || { elements: [], appState: {}, files: {} };
@@ -725,6 +733,7 @@
             if (mid !== this.mid) { this.ocStale++; return; }
             this.oc++;
             try { const ty = st && st.activeTool ? String(st.activeTool.type).slice(0, 4) : "-"; if (ty !== this.xtT) { this.xtT = ty; xtp("T" + ty + (st.showWelcomeScreen ? "w" : "")); } } catch (_) {}
+            this.bgShimOut(mid, st);
             this.onEdit(els, files);
           },
         });
@@ -905,6 +914,7 @@
         try { return a.getSceneElements().length; } catch (_) { return 0; }
       }
       /* census [exc:<path>|fmt=|el=|img=|th=|dirty=|saves=|net=|err=|x,y,w,h] (harness 999-excore contract) */
+      /*#census-fn*/
       census() {
         if (!this.path || this.containerEl.hidden) return "";
         const r = this.hostEl.getBoundingClientRect();
@@ -922,17 +932,20 @@
       /* goal excal-settings census [exopt:zen=|view=|pen=|emb=|scale=|bg=|dark=|zoom=|fit=|ctx=|ws=] (harness excalset):
          the live editor's mode / pen / export presets, its zoom, zoom-to-fit and blocked context menus so far, and
          whether the welcome screen is shown */
+      /*#census-fn*/
       optTok() {
         let s = null; try { s = this.api ? this.api.getAppState() : null; } catch (_) { s = null; }
         if (!s) return "";
         const b = v => (v ? 1 : 0);
         let ws = 0; try { ws = b(this.hostEl.querySelector && this.hostEl.querySelector(".welcome-screen-center")); } catch (_) {}
         let wsm = 0; try { wsm = this.hostEl.querySelectorAll ? this.hostEl.querySelectorAll(".welcome-screen-menu-item").length : 0; } catch (_) {}   // centre menu items (none: no outside-vault Load scene)
+        let wsd = 0; try { wsd = this.hostEl.querySelectorAll ? this.hostEl.querySelectorAll(".welcome-screen-decor").length : 0; } catch (_) {}   // goal excal-on: the welcome hints (none while the splash is off)
         const z = s.zoom && typeof s.zoom.value === "number" ? Math.round(s.zoom.value * 100) / 100 : -1;
         return " [exopt:zen=" + b(s.zenModeEnabled) + "|view=" + b(s.viewModeEnabled) + "|pen=" + b(s.penMode) + "|emb=" + b(s.exportEmbedScene) +
           "|scale=" + (s.exportScale || 0) + "|bg=" + b(s.exportBackground) + "|dark=" + b(s.exportWithDarkMode) + "|zoom=" + z +
-          "|fit=" + (this.fits || 0) + "|ctx=" + (this.ctxBlocked || 0) + "|ws=" + ws + "|wsm=" + wsm + "]";
+          "|fit=" + (this.fits || 0) + "|ctx=" + (this.ctxBlocked || 0) + "|ws=" + ws + "|wsm=" + wsm + "|wsd=" + wsd + "]";
       }
+      /*#census-fn*/
       libTok() {
         if (!this.libEl || !this.libEl.isConnected) return "";
         const b = this.libEl.getBoundingClientRect();
@@ -940,6 +953,7 @@
       }
       /* goal excal-export census [exdlg:png@x,y|svg@x,y|clip@x,y] while this view's Export image dialog is open: the
          centres of its buttons in upstream order (PNG, SVG, then Copy to clipboard when the webview offers it) */
+      /*#census-fn*/
       expTok() {
         if (!expOpen(this)) return "";
         let m = null; try { m = document.querySelector(".excalidraw-modal-container .ImageExportModal"); } catch (_) { m = null; }
@@ -997,7 +1011,7 @@
     }
 
     /* ------------------------------------------------------------ the core plugin
-       app.internalPlugins.plugins.excalidraw. enabled (per vault, off by default) decides whether
+       app.internalPlugins.plugins.excalidraw. enabled (per vault, ON by default: goal excal-on) decides whether
        our view type and the .excalidraw extension are registered. _loaded = we actually serve
        (false while the community plugin's view type holds the field). */
     const reg = () => app.viewRegistry;
@@ -1070,10 +1084,10 @@
     const pref = deps.pref || { get: () => null, set() {} };
     const plugin = {
       id: "excalidraw",
-      enabled: pref.get() === true,           // OFF unless switched on
+      enabled: pref.get() === true,           // off until the vault is known: settings.js boot read turns it on (no key = on)
       _on: false,
       get _loaded() { return this._on && registered; },
-      instance: { id: "excalidraw", name: "Excalidraw", description: "Open, create and edit Excalidraw drawings (.excalidraw, .excalidraw.md).", defaultOn: false },
+      instance: { id: "excalidraw", name: "Excalidraw", description: "Open, create and edit Excalidraw drawings (.excalidraw, .excalidraw.md).", defaultOn: true },
       views: { [VIEW]: coreTag(leaf => new ExcalidrawView(leaf)) },
       steppedAside: () => stepped,
       net,
@@ -1086,6 +1100,7 @@
     const sync = () => { if (deps.config) deps.config.excalidraw = plugin.enabled; };
     sync();
     /* [exc:..] per open view (+ [exlib:x,y]), and [xnet:<n>|<kind>] while the plugin is on (the probe) */
+    /*#census-fn*/
     const censusTok = () => {
       let t = "";
       for (const v of views) { const c = v.census(); if (c) t += " " + c; }

@@ -26,7 +26,8 @@
    are used at run time only. */
 const EdMenu = (() => {
   const NO_EXTRACT = "Missing subsystem: note extraction (a new note from the selection, linked back) is not implemented";
-  const NO_BASE = "Missing subsystem: bases (.base files) are not implemented";
+  const NO_BASE = () => I18N.tk("bases-off", "Bases is turned off (Settings › Core plugins)");   // goal bases-p2: the reason the row is grey
+  const SEARCH_LABEL_MAX = 40, SEARCH_TIP_MAX = 200;   // #639: user-perceived characters shown in / behind the "Search for" row
   const groupAt = t => groups().find(g => { const cm = Ed.cm(g); return cm && cm.dom.contains(t); }) || null;
 
   // ---- text ops: (value, selStart, selEnd) -> [value, selStart, selEnd] (main.js edEdit) ----
@@ -118,7 +119,9 @@ const EdMenu = (() => {
       "---",
       R(I18N.m("Code block"), ed(fence("```")), "insert.advanced", undefined, "codeBlock"),
       R(I18N.m("Math block"), ed(fence("$$")), "insert.advanced", undefined, "mathBlock"),
-      R(I18N.m("New base"), null, "insert.advanced", NO_BASE, "newBase"),
+      // goal bases-p2 BASES-UI-6: a new base embedded at the cursor as ![[<path>]] (main.js bsInsertNew); Bases off = disabled
+      (typeof basesOn === "function" && basesOn()) ? R(I18N.m("New base"), go(() => { bsInsertNew().catch(e => console.error("[bases] insert:", e)); }), "insert.advanced", undefined, "newBase")
+        : R(I18N.m("New base"), null, "insert.advanced", NO_BASE(), "newBase"),
     ];
     const none = sel ? undefined : "";      // disabled with no hover reason: stock greys them the same way
     const ADD = [
@@ -145,7 +148,7 @@ const EdMenu = (() => {
        the pointer) gets stock's target menus (RECON §A1 lp-link-internal / -external / lp-image) */
     if (hit && hit.kind === "image") return imageRows(g, hit, go);
     if (hit) {
-      const editLink = R(I18N.m("Edit link"), go(() => { const cm = Ed.cm(g); if (cm) cm.dispatch({ selection: { anchor: hit.ea, head: hit.eb }, scrollIntoView: true }); }), "selection-link", undefined, "edit");
+      const editLink = R(I18N.m("Edit link"), go(() => { const cm = Ed.cm(g); if (cm) cm.dispatch({ selection: { anchor: hit.ea, head: hit.eb }, scrollIntoView: true }); }), "selection-link", undefined, "editLink");
       if (hit.kind === "ext") return [
         R(I18N.m("Open link in default browser"), go(() => openUrl(hit.url)), "open", undefined, "openLinkInDefaultBrowser"), "---",
         ...ADD, editLink, PAR, INS, "---", ...CLIP, "---",
@@ -154,9 +157,16 @@ const EdMenu = (() => {
       return [...noteOpenRows(g, hit, go), "---", ...ADD, editLink, PAR, INS, "---", ...CLIP, "---",
         copyPath(hit.path), "---", ...noteFileRows(hit, go), "---", "---", ...noteSysRows(hit, go)];
     }
+    /* #639: the label shows the selection CLIPPED (whitespace collapsed, 40 characters + "…",
+       OMenu.clip), localized with its placeholder (menu-search-for, every locales/<lang>/main.ftl);
+       the hover title carries up to 200; the search itself runs on the FULL selection */
+    const searchRow = () => {
+      const shown = OMenu.clip(sel, SEARCH_LABEL_MAX);
+      return { ...R(I18N.tk("menu-search-for", "Search for “" + shown + "”", { text: shown }), go(() => searchFor(sel)), "selection", undefined, "searchFor"), tip: OMenu.clip(sel, SEARCH_TIP_MAX) };
+    };
     const out = [...ADD];
     if (sel) out.push(
-      R("Search for “" + sel + "”", go(() => searchFor(sel)), "selection", undefined, "searchFor"),
+      searchRow(),
       R(I18N.m("Extract current selection..."), null, "selection", NO_EXTRACT, "extractSelection"));
     out.push({ title: I18N.m("Format"), sub: FORMAT, section: "selection.format", icon: "format" }, PAR, INS, "---", ...CLIP);
     return out;
@@ -231,7 +241,7 @@ const EdMenu = (() => {
     return [
       R(I18N.m("Copy image"), null, "clipboard", NO_IMGCLIP, "copy"),
       R(I18N.m("Swap file..."), null, "action", NO_SWAP, "swapFile"),
-      R(I18N.m("Remove image"), cut(() => ""), "action", undefined, "remove"),
+      R(I18N.m("Remove image"), cut(() => ""), "action", undefined, "removeImage"),
       R(I18N.m("Reset size"), sized ? cut(s => s.replace(/\|\s*\d+(?:x\d+)?\s*\]\]$/, "]]")) : null, "action", sized ? undefined : "", "resetSize"),
       "---",
       R(I18N.m("Open in new tab"), null, "open", NO_IMGTAB, "openInNewTab"),
