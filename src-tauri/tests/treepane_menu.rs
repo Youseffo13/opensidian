@@ -98,8 +98,7 @@ fn ctx() -> javascriptcore::Context {
         });
         Object.defineProperty(el, 'textContent', {
           get: function() {
-            if (el.children.length) return el.children.map(function(c) { return c.textContent; }).join('');
-            return el._text;
+            return el._text + el.children.map(function(c) { return c.textContent; }).join('');
           },
           set: function(v) {
             el.children = [];
@@ -112,6 +111,12 @@ fn ctx() -> javascriptcore::Context {
         el.appendChild = function(c) {
           c.parentElement = el;
           el.children.push(c);
+          return c;
+        };
+        el.insertBefore = function(c, ref) {
+          c.parentElement = el;
+          var i = ref ? el.children.indexOf(ref) : -1;
+          if (i < 0) el.children.push(c); else el.children.splice(i, 0, c);
           return c;
         };
         el.append = function() {
@@ -169,6 +174,12 @@ fn ctx() -> javascriptcore::Context {
       var refreshTree = async function() { refreshCalls++; };
       var mkTab = function(name) { return { name: name }; };
       var loadActive = async function() { loadCalls++; };
+      var tplOn = function() { return false; };
+      var tplCreated = async function() {};
+      var basesOn = function() { return false; };
+      var BS_OFF = function() { return "Bases is turned off (Settings › Core plugins)"; };
+      var menuIconEl = function() { return mkEl('SPAN'); };
+      var menuIsDanger = function() { return false; };
       var cmdNewCanvas = function(dir) { createdCanvases.push(dir); };
       var closeMenu = function() { closedCount++; };
       var placeMenu = function(m, x, y) { placedMenus.push({ m: m, x: x, y: y }); };
@@ -292,7 +303,7 @@ fn empty_sidebar_right_click_opens_creation_menu_and_wires_actions() {
     // "New base" is disabled with the missing-subsystem reason
     assert_eq!(
         ev(&c, "placedMenus[0].m.children[3]['attr_aria-disabled'] + '|' + placedMenus[0].m.children[3].title"),
-        "true|Missing subsystem: bases (.base files) are not implemented"
+        "true|Bases is turned off (Settings › Core plugins)"
     );
 
     // Clicking "New note" creates "Untitled", then "Untitled 1" on collision, and opens tabs
@@ -438,7 +449,7 @@ fn folder_row_menu_keeps_full_folder_items_and_subfolder_targets() {
     })()"#);
     assert_eq!(
         menu_summary(&c),
-        "folder:sub@20,40|New note|New folder|New canvas|New base[dis]|---|Make a copy[dis]|Move folder to...|Search in folder[dis]|---|Bookmark|Copy path|---|Show in system explorer[dis]|---|Rename...|Delete"
+        "folder:sub@20,40|New note|New folder|New canvas|New base[dis]|---|Make a copy[dis]|Move folder to...|Search in folder[dis]|---|Bookmark|Copy path|---|Show in system explorer|---|Rename...|Delete"
     );
     ev(&c, "placedMenus[0].m.children[0].onclick()");
     assert_eq!(ev(&c, "JSON.stringify(createdNotes)"), r#"["sub/Untitled"]"#);

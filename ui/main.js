@@ -115,7 +115,7 @@ function pzUnpin(pins) {
 }
 /* RECON M4: the census rebuild after a release runs after the released frame is painted, not inside mouseup. */
 const pzLater = () => requestAnimationFrame(() => setTimeout(updateTitle, 0));
-const pzTok = () => PZ.last ? " [pdz:" + PZ.last + "]" : "";
+/*#census*/const pzTok = () => PZ.last ? " [pdz:" + PZ.last + "]" : "";
 if (window.__OS_CENSUS === true) {     // census-gate: the counting wraps exist only in census runs
   const RO = window.ResizeObserver;
   if (RO) window.ResizeObserver = class extends RO {
@@ -148,7 +148,7 @@ if (window.__OS_CENSUS === true) {     // census-gate: the counting wraps exist 
   }
   PZ.swOK = swOK === 2;
 }
-/* R18 action span: act(name, attrs, fn) runs fn (sync or async) inside an
+/*#/census*//* R18 action span: act(name, attrs, fn) runs fn (sync or async) inside an
    open span and ends it at PAINT (otel.paint: double rAF). Backend calls made
    by fn nest under it (inv attaches the ctx). Returns fn's result. */
 /* W6: actN counts user actions still between begin and their PAINT. The layout
@@ -193,6 +193,7 @@ let bootNote = null;   // vaultarg: the rejected-argument reason, taken once fro
 /* vaultarg census: [vault:<open vault|->] always; [vargerr:<reason>] while that
    reason is ON SCREEN (picker error line, or the notice banner it was said into).
    Full path, `[ ] |` stripped so a folder name cannot forge a token. */
+/*#census-fn*/
 function vargTok() {
   const q = s => String(s).replace(/[[\]|]/g, "");
   let t = " [vault:" + q(vaultPath || "-") + "]";
@@ -254,6 +255,10 @@ const curOf = g => (g.active >= 0 ? g.tabs[g.active].name : null);
    written to workspace.json as Obsidian's `empty` leaf (restored as such on the next start). Opening
    a note there fills it, as stock replaces its empty leaf. Before boot the window has no leaf yet. */
 let leafBoot = false;
+// t2fix-boot: true once enterVault reached the reveal (layout restored, focus on the restored group, vault theme,
+// tree and tabs in). Census [boot:0|1] (ui/census.js): a harness reading the boot state waits for 1, never for the
+// FIRST census title, which the boot renderLayout publishes long before the restore. Test-only signal.
+let bootDone = false;
 const emptyLeaf = g => leafBoot && !!g && !g.tabs.length;
 const cur = () => (state && fg() ? curOf(fg()) : null);
 // R18: is this group's active tab showing the READING pane? (the only pane the
@@ -285,8 +290,15 @@ function modeBits(t) {
 const mkTab = name => modeBits({ name, read: false, src: false, hist: [{ n: name, s: 0 }], hpos: 0 });  // R8.8: LP default
 // #125/#137: an edit view's history position is a CM6 LINE anchor (Ed.snapOf), not scroller px
 const scrollOf = g => { const t = g.active >= 0 ? g.tabs[g.active] : null; return !t || t.kind ? 0 : t.mode === "reading" ? g.preview.scrollTop : isLp(t.mode) ? (Ed.cm(g) ? Ed.snapOf(Ed.cm(g)) || 0 : g.lp.scrollTop) : g.editor.scrollTop; };
+/* navcaret (perfhunt T2): a history entry also keeps the CARET of its note, so Back / Forward return
+   to where the caret was, not only to where the view was scrolled. Before, every Back reloaded the note
+   with the caret at 0:0 (loadActive's fresh-open home), so "follow a link, go back, keep working from
+   the line you left" started at the title row instead. The box shows it (perfhunt step 7: Alt+Return,
+   Alt+Left, then Down/End/Left never reached a link line again, so Ctrl+Enter had no link to open).
+   Edit views only (lp / source with a CM6 view); [line, col] in model coordinates, clamped on landing. */
+const caretOf = g => { const t = g.active >= 0 ? g.tabs[g.active] : null; if (!t || t.kind || !isLp(t.mode) || !Ed.cm(g)) return null; const p = Ed.focusPos(g); return p ? [p.l, p.c] : null; };
 function histPush(g, tab, name) {     // record where the CURRENT entry was scrolled to, then push the new note
-  if (tab.hist[tab.hpos]) tab.hist[tab.hpos].s = scrollOf(g);
+  if (tab.hist[tab.hpos]) { tab.hist[tab.hpos].s = scrollOf(g); tab.hist[tab.hpos].k = caretOf(g); }
   tab.hist = tab.hist.slice(0, tab.hpos + 1); tab.hist.push({ n: name, s: 0 }); tab.hpos++;
 }
 
@@ -426,6 +438,7 @@ function placeTlInset() {
 }
 /* #409 census: [tl409:l<sideOpen>,inset<0|1>,back:<l>,<t>,<r>,<b>] for the top-left pane, ONLY under html.os-mac
    (no other phase's census changes); a phase intersects the back rect with the traffic-light rect */
+/*#census-fn*/
 function tl409Tok() {
   if (!state || !document.documentElement.classList.contains("os-mac")) return "";
   const p = topLeft(state.root).pane, b = p && p.querySelector(".navback");
@@ -445,6 +458,7 @@ function placeRToggle() {
     if (n.children) n.children.forEach((c, i) => markTop(c, top && (n.dir === "row" || i === 0)));
     else if (n.pane) n.pane.classList.toggle("mod-top", top);
   })(state.root, true);
+  decoThemeVarsCheck();   // themevars: a theme rule keyed on .mod-top / a new strip may now apply (cached per sheet: cheap)
   placeTlInset();   // #409: the traffic-light inset follows the top-left pane
   const b = rtBtn || (rtBtn = $("rtoggle"));
   if (!b) return;
@@ -459,9 +473,9 @@ function placeRToggle() {
   clearTimeout(rtT);
   rtT = setTimeout(() => {
     rtT = null;
-    // graphhdr: mb = the header action IMMEDIATELY left of #rtoggle — the ⋮ now (always
-    // shown); the mode toggle is hidden on graph/empty views and sits left of the ⋮.
-    const r = b.getBoundingClientRect(), mb = host && host.classList.contains("tabbar") ? host.querySelector(".morebtn") : null;
+    // graphhdr: mb = the header action IMMEDIATELY left of #rtoggle — the ⋮ now (shown
+    // on every view but the empty tab, #614); the mode toggle is hidden on graph/empty views and sits left of the ⋮.
+    const r = b.getBoundingClientRect(), mb = host && host.classList.contains("tabbar") ? host.querySelector(".morebtn:not([hidden])") : null;
     const m = mb ? mb.getBoundingClientRect() : null;
     const f = x => Math.round(x);
     rtInfo = "rt:" + f(r.left) + "-" + f(r.right) + (m ? "|mb:" + f(m.left) + "-" + f(m.right) : "");
@@ -524,6 +538,9 @@ async function setRTab(t, persist = true) {
   updateTitle();
 }
 for (const k of Object.keys(RPANES)) $("rtab-" + k).onclick = () => setRTab(k);
+/* the Properties tab's glyph is Lucide's `tags` (the shared registry, ui/icons.js) —
+   the ONE icon source, so the geometry lives nowhere else. */
+$("rtab-props").innerHTML = svgIcon("lucide-tags");
 function rSchedule() {                     // debounced refresh after edits
   clearTimeout(rT);
   rT = setTimeout(() => { rT = null; rPanesRefresh(); }, 200);
@@ -556,6 +573,7 @@ function rEmpty(box, msg) {
   if (id) { d.dataset.i18n = id; d.textContent = chT(id, msg); }
   box.appendChild(d);
 }
+/* BESPOKE glyph (not Lucide): the 10-grid filled disclosure triangle */
 const CHEV = '<svg viewBox="0 0 10 10" fill="currentColor"><path d="M3 1l4 4-4 4z"/></svg>';
 /* issue #315: a right pane never paints EMPTY between two refreshes. Every pane used to
    clear its box, AWAIT the backend, then rebuild — so each save-triggered refresh
@@ -730,6 +748,7 @@ function aeWhere(g) {
   }
   return ae;
 }
+/*#census-fn*/
 function olfTok() {
   if (!rightOpen || (rTab !== "bl" && rTab !== "out") || !rLeaf) return "";
   const { g, t } = rLeaf, nm = String(t.name).replace(/[[\]|]/g, "");
@@ -738,6 +757,7 @@ function olfTok() {
 }
 // census refresh for [olf:ae] — same reason as the [tj:ae] listener below
 document.addEventListener("focusout", () => { if (rightOpen && (rTab === "bl" || rTab === "out")) setTimeout(updateTitle, 0); }, true);
+/*#census-fn*/
 function olxyTok() {
   if (!rightOpen || (rTab !== "bl" && rTab !== "out")) return "";
   const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.left + Math.min(r.width / 2, 40)) + "," + Math.round(r.top + r.height / 2); };
@@ -766,7 +786,7 @@ function olxyTok() {
    - unresolved outgoing: created first, then the plain path (REQ-8);
    - no note leaf to follow: rowOpen semantics on the active leaf (REQ-10). */
 async function sideNav(name, ev, create) {
-  if (create && await createNote(name) === "err") return;    // "exists" = a racing create: just open it
+  if (create) { const r = await createNote(name); if (r === "err") return; if (r === "ok") await tplCreated(name); }    // "exists" = a racing create: just open it; goal tpl-ui: trigger
   if (ev && (ev.button === 1 || ev.ctrlKey || ev.metaKey)) return openNewTab(name);
   const L = tocLeaf();
   if (!L) return rowOpen(name);
@@ -1032,6 +1052,7 @@ $("main").addEventListener("scroll", tocSync, true);   // scroll doesn't bubble:
    st = scrollTop, ae = where DOM focus is (lp|rv = that leaf's view, g<i>:<kind>
    = another pane's group i, side|rside|body|<tag>). [tj:<note>|bg] = the leaf
    is a background tab. Only while the outline tab is showing. */
+/*#census-fn*/
 function tjTok() {
   if (!rightOpen || rTab !== "toc" || !rLeaf) return "";
   const { g, t } = rLeaf, nm = String(t.name).replace(/[[\]|]/g, "");
@@ -1065,6 +1086,7 @@ function tjTok() {
 // census refresh for [tj:ae]: a click on a non-focusable surface (the explorer) blurs
 // the editor without any handler that repaints the title — the token would go stale.
 document.addEventListener("focusout", () => { if (rightOpen && rTab === "toc") setTimeout(updateTitle, 0); }, true);
+/*#census-fn*/
 function tjxyTok() {
   if (!rightOpen || rTab !== "toc") return "";
   const c = r => Math.round(r.left + r.width / 2) + "," + Math.round(r.top + r.height / 2);
@@ -1171,7 +1193,7 @@ $("rdiv").onmousedown = e => {             // resizable divider (clamped 140-600
   window.addEventListener("mousemove", move);
   window.addEventListener("mouseup", up);
 };
-const SPANES = { files: "pane-files", search: "pane-search", bm: "pane-bm" };
+const SPANES = { files: "pane-files", search: "pane-search", bm: "pane-bm", agent: "pane-agent" };   // agent-core: the Agent view (ui/agentchat.js)
 function setPane(p) {
   sidePane = p;
   if (revealInfo) {                        // bmmenu: the reveal ring is a pointer, not a selection — a pane switch drops it
@@ -1185,6 +1207,7 @@ function setPane(p) {
   if (PVHOST) PVHOST.sideHide("left");    // plugin-views: a plugin view's pane in the left sidebar hides
   if (p === "search") $("sinput").focus();
   if (p === "bm") refreshBm();               // re-read: disk is the truth
+  if (p === "agent" && window.__osAgentChat) window.__osAgentChat.show();   // agent-core: list (or a new session when there is none)
   updateTitle();
 }
 
@@ -1577,6 +1600,7 @@ async function runSearch() {
    BLUR" (R25.13f) is a pointer click OUTSIDE that editor, which has to land
    somewhere that is not another result row.
    Emitted only while the search pane shows a query ([sr:] is showing). */
+/*#census-fn*/
 function srGeom() {
   const box = $("sresults");
   if (!box) return "";
@@ -1652,6 +1676,7 @@ const bmShape = () => Array.from(document.querySelectorAll("#bmlist .bmrow"))
    and DEEPEST painted row's content (the icon, which Obsidian shifts too) and
    divided by the depth difference. A class that is applied but paints no offset
    passes [bmt:] and fails this. Empty when fewer than two depths are painted. */
+/*#census-fn*/
 function bmIndentTok() {
   const k = bmVisRows();
   let lo = null, hi = null;
@@ -1670,16 +1695,16 @@ function bmIndentTok() {
    group" while the box reads "Inner", 07-nest-named.png -> 08-nest-commit.png).
    Without this token a phase cannot tell "the editor is open" from "the rename
    already committed", which is exactly the difference Obsidian draws. */
-const bmRenTok = () => (bmRenaming === null ? "" :
+/*#census*/const bmRenTok = () => (bmRenaming === null ? "" :
   " [bmren:" + String(($("bmren") && $("bmren").value) || "").replace(/[|\]]/g, "") + "]");
-function bmSync() {                        // the flat view every non-pane caller uses
+/*#/census*/function bmSync() {                        // the flat view every non-pane caller uses
   bmCache = bmTree.filter(r => r.kind === "f" && !r.path && !r.graph && !r.folder).map(r => r.name);   // issue #44/#31: a PDF, canvas, plugin-file or graph row is no note name (== list_bookmarks)
 }
-const BM_ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>';
+const BM_ICON_FILE = lucideSvg("bookmark");   // the registry glyph (ui/icons.js, Lucide 1.70.0)
 // a group row carries a CHEVRON where a file row carries its bookmark glyph, at
 // the same slot and the same depth (14-saved.png). It points DOWN when expanded;
 // .bmfold on the row rotates it to point RIGHT (collapseall R1, style.css).
-const BM_ICON_GROUP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>';
+const BM_ICON_GROUP = lucideSvg("chevron-down");
 function renderBm() {
   const box = $("bmlist");
   box.textContent = "";
@@ -1747,6 +1772,7 @@ function renderBm() {
    when that kind has no row rendered). Read off getComputedStyle, not off the CSS
    text, so a theme or a stray rule that overrides --sidebar-font-size shows up
    here. The gate phase `sfont` asserts t==b==13 (recon Q1) and r==t. */
+/*#census-fn*/
 function sfontTok() {
   const fs = sel => {            // first row IN THE DOM: Files and Bookmarks share one slot, so
     const el = document.querySelector(sel);   // one of the two is always [hidden] — computed style still resolves there
@@ -1780,6 +1806,7 @@ function sfontTok() {
    composited down to the first opaque ancestor, as painted. The probe result is cached
    per (caret-color, bg) so a title update does not touch the DOM while nothing changed. */
 let cclKey = "", cclProbe = "";
+/*#census-fn*/
 function cclTok() {
   const ed = document.querySelector(".cm-editor.cm-focused") || document.querySelector("#main .pane.focused .cm-editor");
   const ct = ed && ed.querySelector(".cm-content"), sc = ed && ed.querySelector(".cm-scroller");
@@ -1812,6 +1839,7 @@ function cclTok() {
    widest in-flow block child (every block child is the column: max-width +
    auto inline margins); lgap = col.l - pane.l, rgap = pane.r - col.r — the same
    definitions as the recon's pixel measurer. Spaces in var values -> "_". */
+/*#census-fn*/
 function nmwTok() {
   const g = state && fg();
   if (!g || g.active < 0 || g.graphOn) return "";
@@ -1838,6 +1866,7 @@ function nmwTok() {
          "|lw=" + v("--line-width") + "|mxw=" + v("--max-width") + "|fm=" + v("--file-margins") + "|flw=" + v("--file-line-width") + "]";
 }
 let tywCanvas = null;
+/*#census-fn*/
 function tywTok() {
   const g = fg();
   if (!g || g.active < 0) return "";
@@ -1882,6 +1911,7 @@ function tywGhost(g, R) {
   ed.style.width = cm.scrollDOM.clientWidth + "px";
   return ed;
 }
+/*#census-fn*/
 function tywMeasure(rd, R) {
   const ctx = (tywCanvas = tywCanvas || document.createElement("canvas")).getContext("2d");
   if (!ctx) return "";   // #144 toggle 6: HTML canvas off (census only)
@@ -1948,6 +1978,7 @@ function tywMeasure(rd, R) {
    the same way (rect top + half its slack + ascent - the run's ink ascent);
    "-" when the note has no text (the zero-byte fixture). */
 let ttlCanvas = null;
+/*#census-fn*/
 function ttlTok() {
   const g = fg();
   if (!g || g.active < 0) return "";
@@ -1993,6 +2024,7 @@ function ttlTok() {
   o.push("BODY=" + f(body));
   return " [ttl:" + (isReading(g) ? "read" : "lp") + "|" + o.join("|") + "]";
 }
+/*#census-fn*/
 function llTok() {
   const g = fg();
   if (!g || !g.preview || !isReading(g)) return "";
@@ -2045,6 +2077,7 @@ function llTok() {
    s nested step = --list-indent, w bullet = --list-bullet-size, b task box =
    --checkbox-size, hb task box x = task text x - box - the box's own inline-end
    margin (in the column frame [lstl:] uses). */
+/*#census-fn*/
 function llWant(P, li, cb) {
   const f = v => Number.isFinite(v) ? String(Math.round(v * 10) / 10) : "-";
   const pr = document.createElement("div");
@@ -2081,6 +2114,7 @@ function bmFoldToggle(key) {
 /* [bmg:<row centre x>,<first row centre y>,<row pitch>] — the PAINTED geometry of the
    bookmark rows, so a driver right-clicks a row it measured, not a y it guessed
    (the same idea as [mg:] for menus). Emitted only while the pane shows rows. */
+/*#census-fn*/
 function bmGeom() {
   const k = bmVisRows();                   // a folded row paints nothing: it has no centre to click
   if (!k.length) return "";
@@ -2098,12 +2132,29 @@ function bmGeom() {
    itself has no disabled style to copy, and inventing a second one would be worse.
    Separators are real children (div.sep) so the census reads the list EXACTLY as
    the README writes it: [menu:…|Open in new window|---|Rename|…]. */
+/* #639: a menu row whose label is USER TEXT (a folder path, a tab's note name) shows it clipped
+   (OMenu.clip: whitespace collapsed, USER_ROW_MAX characters + "…"); a clipped row carries the
+   full text (capped) as its hover title. add(label) builds the row and returns it (or appends it
+   to `m`, as bmMenuItems' item does). */
+const USER_ROW_MAX = 60;
+function userRow(full, add, m) {
+  const s = String(full), shown = OMenu.clip(s, USER_ROW_MAX);
+  const d = add(shown) || (m && m.lastElementChild);
+  if (d && shown !== s) d.title = OMenu.clip(s, 200);
+  return d;
+}
 function bmMenuItems(m) {
-  const item = (label, fn, why) => {       // why != null -> disabled, with the reason as the tooltip
+  const item = (label, fn, why, icon, warn) => {  // why != null -> disabled, with the reason as the tooltip
     const d = document.createElement("div");
     d.textContent = label;
+    if (icon) d.insertBefore(menuIconEl(icon), d.firstChild);   // the ONE menu glyph: the shared Lucide wrapper (ui/icons.js)
     if (why != null) { d.className = "dis"; d.setAttribute("aria-disabled", "true"); d.title = why; }
-    else { d.onmousedown = ev => ev.stopPropagation(); d.onclick = () => { closeMenu(); fn(); }; }
+    else {
+      /* a destructive row (the trash rows): --text-error ink for the text AND the
+         glyph, in every .ctxmenu surface (style.css .ctxmenu div.is-warning) */
+      if (warn || menuIsDanger(icon)) d.className = "is-warning";
+      d.onmousedown = ev => ev.stopPropagation(); d.onclick = () => { closeMenu(); fn(); };
+    }
     m.appendChild(d);
   };
   const sep = () => { const d = document.createElement("div"); d.className = "sep"; m.appendChild(d); };
@@ -2129,28 +2180,28 @@ function bmRowMenu(e, nm, ix) {             // right-click a FILE .bmrow -> Obsi
   // issue #31: a graph row (no file behind it) and a canvas / plugin-file row (a vault PATH) open through bmOpenRow
   const vr = bmTree[ix] && bmTree[ix].name === nm && !pdf && (bmTree[ix].graph || bmTree[ix].path || bmTree[ix].folder) ? bmTree[ix] : null;
   if (vr && vr.folder) {                   // #579: a folder bookmark opens nothing — its click reveals the folder
-    item(I18N.m("Open in new tab"), null, I18N.m("A folder bookmark opens no tab: click the row to reveal the folder"));
-    item(I18N.m("Open to the right"), null, I18N.m("A folder bookmark opens no tab: click the row to reveal the folder"));
+    item(I18N.m("Open in new tab"), null, I18N.m("A folder bookmark opens no tab: click the row to reveal the folder"), "openInNewTab");
+    item(I18N.m("Open to the right"), null, I18N.m("A folder bookmark opens no tab: click the row to reveal the folder"), "openToRight");
   } else if (vr) {
-    item(I18N.m("Open in new tab"), () => bmOpenRow(vr, { ctrlKey: true, metaKey: true }));
-    if (vr.path && Ed.isImg(vr.name)) item(I18N.m("Open to the right"), () => openImage(vr.name, null, "split"));   // issue #102: an image bookmark opens the image view to the right
-    else if (vr.path && Ed.isAudio(vr.name)) item(I18N.m("Open to the right"), () => openAudio(vr.name, null, "split"));   // issue #140: a recording, the audio view
-    else item(I18N.m("Open to the right"), null, "Not wired for a graph / canvas / plugin-file bookmark: click the row, then Split right");
+    item(I18N.m("Open in new tab"), () => bmOpenRow(vr, { ctrlKey: true, metaKey: true }), null, "openInNewTab");
+    if (vr.path && Ed.isImg(vr.name)) item(I18N.m("Open to the right"), () => openImage(vr.name, null, "split"), null, "openToRight");   // issue #102: an image bookmark opens the image view to the right
+    else if (vr.path && Ed.isAudio(vr.name)) item(I18N.m("Open to the right"), () => openAudio(vr.name, null, "split"), null, "openToRight");   // issue #140: a recording, the audio view
+    else item(I18N.m("Open to the right"), null, "Not wired for a graph / canvas / plugin-file bookmark: click the row, then Split right", "openToRight");
   } else {
-  item(I18N.m("Open in new tab"),   () => (pdf ? openPdf(nm, null, "tab") : openNewTab(nm)));                         // WIRED: openNewTab — right of the active tab, focused, never deduped (opentab REQ-8/9/14, Obsidian c20)
-  item(I18N.m("Open to the right"), () => (pdf ? openPdf(nm, null, "split") : splitWith(fg(), "row", mkTab(nm))));      // WIRED: splitWith — the verb behind the tab menu's "Split right" (M7/R6.2), carrying a fresh tab of this note
+  item(I18N.m("Open in new tab"),   () => (pdf ? openPdf(nm, null, "tab") : openNewTab(nm)), null, "openInNewTab");                         // WIRED: openNewTab — right of the active tab, focused, never deduped (opentab REQ-8/9/14, Obsidian c20)
+  item(I18N.m("Open to the right"), () => (pdf ? openPdf(nm, null, "split") : splitWith(fg(), "row", mkTab(nm))), null, "openToRight");      // WIRED: splitWith — the verb behind the tab menu's "Split right" (M7/R6.2), carrying a fresh tab of this note
   }
-  item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into");   // NOT WIRED
+  item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into", "openNewWindow");   // NOT WIRED
   sep();
-  item(I18N.m("Rename"),  () => bmGroupRenameStart(ix));                          // WIRED (issue #101): the inline editor in the row edits the bookmark TITLE, never the file (06-rename.png -> 08-rename-enter.png)
+  item(I18N.m("Rename"),  () => bmGroupRenameStart(ix), null, "rename");                          // WIRED (issue #101): the inline editor in the row edits the bookmark TITLE, never the file (06-rename.png -> 08-rename-enter.png)
   item(I18N.m("Edit..."), hasGrp ? () => openBmEdit(ix) : null,                    // WIRED (R4X.7) once a group exists: the move route, in and out
-       hasGrp ? null : "Edit bookmark chooses a GROUP and this pane has none — right-click the pane background to create one");
+       hasGrp ? null : "Edit bookmark chooses a GROUP and this pane has none — right-click the pane background to create one", "edit");
   sep();
-  if (vr && vr.graph) item(I18N.m("Reveal file in navigation"), null, "A graph bookmark has no file behind it");   // issue #31
-  else if (vr && vr.folder) item(I18N.m("Reveal file in navigation"), () => bmRevealFolder(nm));   // #579
-  else item(I18N.m("Reveal file in navigation"), () => bmReveal(nm));              // WIRED: bmReveal — setPane("files") + the explorer row's focus ring (R9.3 pane switch, treeRows)
+  if (vr && vr.graph) item(I18N.m("Reveal file in navigation"), null, "A graph bookmark has no file behind it", "revealFileInNavigation");   // issue #31
+  else if (vr && vr.folder) item(I18N.m("Reveal file in navigation"), () => bmRevealFolder(nm), null, "revealFileInNavigation");   // #579
+  else item(I18N.m("Reveal file in navigation"), () => bmReveal(nm), null, "revealFileInNavigation");              // WIRED: bmReveal — setPane("files") + the explorer row's focus ring (R9.3 pane switch, treeRows)
   sep();
-  item(I18N.m("Remove"), () => { if (vr) bmApply("bm_remove", { ix }); else if (pdf) toggleBm(nm, true); else if (bmCache.includes(nm)) toggleBm(nm); });   // issue #31: a graph / canvas row is removed BY ROW (bm_remove)
+  item(I18N.m("Remove"), () => { if (vr) bmApply("bm_remove", { ix }); else if (pdf) toggleBm(nm, true); else if (bmCache.includes(nm)) toggleBm(nm); }, null, "remove");   // issue #31: a graph / canvas row is removed BY ROW (bm_remove)
   // WIRED: toggleBm — the same toggle the explorer-row / tab menus use (R9.4 / R20.4); guarded so it can only REMOVE. A PDF row removes its Pdf entry EXPLICITLY (pdf:true) so a same-named note bookmark ("x.pdf.md") is never the one dropped (PR #57 qodo High)
   placeMenu(m, e.clientX, e.clientY);      // R22: viewport-clamped by measured size — the same seam as noteMenu/tabMenu
 }
@@ -2168,15 +2219,15 @@ function bmGroupMenu(e, ix, title) {
   m.className = "ctxmenu";
   const { item, sep } = bmMenuItems(m);
   const OPEN_WHY = "A group holds NAMES, not a note (R9.4) — there is nothing behind this row to open; the behaviour to match here is UNMEASURED (docs/recon-bmfolder/README.md)";
-  item(I18N.m("Open in new tab"),    null, OPEN_WHY);                              // NOT WIRED
-  item(I18N.m("Open to the right"),  null, OPEN_WHY);                              // NOT WIRED
-  item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into");   // NOT WIRED
+  item(I18N.m("Open in new tab"),    null, OPEN_WHY, "openInNewTab");                              // NOT WIRED
+  item(I18N.m("Open to the right"),  null, OPEN_WHY, "openToRight");                              // NOT WIRED
+  item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into", "openNewWindow");   // NOT WIRED
   sep();
-  item(I18N.m("Rename"), () => bmGroupRenameStart(ix));                            // WIRED: inline editor in the row (07-nest-named.png -> 08-nest-commit.png)
-  item(I18N.m("Bookmark the active tab..."), () => openBmAdd(ix));                // WIRED (bmactive): Obsidian's "Add bookmark" modal, docs/recon-bmactive F1/F2
-  item(I18N.m("New group"), () => bmGroupNew(ix));                                 // WIRED: nests INSIDE this group (04-groupmenu.png -> 05-nest.png)
+  item(I18N.m("Rename"), () => bmGroupRenameStart(ix), null, "rename");                            // WIRED: inline editor in the row (07-nest-named.png -> 08-nest-commit.png)
+  item(I18N.m("Bookmark the active tab..."), () => openBmAdd(ix), null, "bookmark");                // WIRED (bmactive): Obsidian's "Add bookmark" modal, docs/recon-bmactive F1/F2
+  item(I18N.m("New group"), () => bmGroupNew(ix), null, "newGroup");                                 // WIRED: nests INSIDE this group (04-groupmenu.png -> 05-nest.png)
   sep();
-  item(I18N.m("Remove"), () => bmGroupDelete(ix));                                 // WIRED: takes the SUBTREE, no confirmation (23-del-menu.png -> 24-deleted.png)
+  item(I18N.m("Remove"), () => bmGroupDelete(ix), null, "remove");                                 // WIRED: takes the SUBTREE, no confirmation (23-del-menu.png -> 24-deleted.png)
   // [mt:bmgroup:<title>] — WHICH row the browser's hit test handed us (R20.8's
   // lesson): "Remove" on a group drops its whole subtree, so an OCR/geometry
   // miss followed by Remove would delete a group nobody named and still look green.
@@ -2194,7 +2245,7 @@ function bmEmptyMenu(e) {                  // right-click the "No bookmarks." LI
      exact line and criterion 8 forbids editing it, so THIS line keeps its
      committed answer. The affordance is not lost: the same right-click anywhere
      else in the pane background creates a group (bmPaneMenu), empty list or not. */
-  bmMenuItems(m).item(I18N.m("New group"), null, "Not from the empty-state line — right-click the pane background below it to create a group");
+  bmMenuItems(m).item(I18N.m("New group"), null, "Not from the empty-state line — right-click the pane background below it to create a group", "newGroup");
   placeMenu(m, e.clientX, e.clientY);
 }
 function bmPaneMenu(e) {                   // right-click the pane BACKGROUND -> Obsidian's one-item "New group" (02-emptymenu.png)
@@ -2203,7 +2254,7 @@ function bmPaneMenu(e) {                   // right-click the pane BACKGROUND ->
   closeMenu();
   const m = document.createElement("div");
   m.className = "ctxmenu";
-  bmMenuItems(m).item(I18N.m("New group"), () => bmGroupNew(null));                // WIRED: appends at the END of the top level, titled "Untitled group" (03-newgroup.png)
+  bmMenuItems(m).item(I18N.m("New group"), () => bmGroupNew(null), null, "newGroup");                // WIRED: appends at the END of the top level, titled "Untitled group" (03-newgroup.png)
   m.dataset.mt = "bmpane:";
   placeMenu(m, e.clientX, e.clientY);
 }
@@ -2403,6 +2454,11 @@ async function bmOpenPath(p, ev) {
     let ls = [];
     try { ls = (await inv("excal_io", { op: "list" })) || []; } catch (_) {}
     return ls.includes(p) ? openExcal(p, ev) : gone();
+  }
+  if (bsOpens(p)) {                        // goal bases-p2: a bookmarked .base opens the table view (bases_list = what the explorer paints)
+    let ls = [];
+    try { ls = (await inv("bases_list")) || []; } catch (_) {}
+    return ls.includes(p) ? openBase(p, ev) : gone();
   }
   let f = null;
   try { f = PLG && PLG.app.vault.getAbstractFileByPath(p); } catch (_) {}
@@ -2720,6 +2776,7 @@ async function bmEditSave() {
    a driver clicks what it measured. The option list is published by TITLE with
    the indentation stripped — the indent is presentation, and a shell assertion
    should not have to spell non-breaking spaces. */
+/*#census-fn*/
 function bmEditTok() {
   const q = s => String(s == null ? "" : s).replace(/[|\]]/g, "");
   const sel = $("bme-grp");
@@ -2806,6 +2863,7 @@ async function bmAddSave() {
    [bmax:<title>;<chooser>;<cancel>;<save>;<x>] — centres a driver clicks
    (the [bmex:] pattern), plus [bmafocus:title|-]: F1 says the Title input
    has the focus on open. */
+/*#census-fn*/
 function bmAddTok() {
   if (!bmAdd) return "";
   const q = s => String(s == null ? "" : s).replace(/[|\]]/g, "");
@@ -2853,87 +2911,143 @@ function treeMultiMenu(e, path) {
   const m = document.createElement("div");
   m.className = "ctxmenu";
   const { item, sep } = bmMenuItems(m);
-  item(I18N.tk("menu-new-folder-with-selection-n", "New folder with selection (" + n + " items)", { n: String(n) }), null, I18N.m("Not available for a selection yet: move the files one by one"));
+  item(I18N.tk("menu-new-folder-with-selection-n", "New folder with selection (" + n + " items)", { n: String(n) }), null, I18N.m("Not available for a selection yet: move the files one by one"), "newFolder");
   sep();
-  item(I18N.tk("menu-move-n-items-to", "Move " + n + " items to...", { n: String(n) }), () => openMoveManyModal(sel));   // #579: folders and files, all or nothing (fopsMove)
-  item(I18N.m("Bookmark..."), () => fopsBookmark(sel));                 // #579: folders too
-  item(I18N.m("Copy paths"), () => fopsCopyPaths(sel));
+  item(I18N.tk("menu-move-n-items-to", "Move " + n + " items to...", { n: String(n) }), () => openMoveManyModal(sel), null, "moveFileTo");   // #579: folders and files, all or nothing (fopsMove)
+  item(I18N.m("Bookmark..."), () => fopsBookmark(sel), null, "bookmark");                 // #579: folders too
+  item(I18N.m("Copy paths"), () => fopsCopyPaths(sel), null, "copyPaths");
   sep();
   // #579: the single-item rows stay visible, disabled, so a selection never silently acts on the clicked row
-  item(I18N.m("Rename..."), null, I18N.m("Select one item to rename it"));
-  item(I18N.m("Show in system explorer"), null, I18N.m("Select one item to show it"));
+  item(I18N.m("Rename..."), null, I18N.m("Select one item to rename it"), "rename");
+  item(I18N.m("Show in system explorer"), null, I18N.m("Select one item to show it"), "showInSystemExplorer");
   sep();
-  item(I18N.m("Delete"), () => fopsAskDelete(sel));                     // #579: one confirmation with the count
+  item(I18N.m("Delete"), () => fopsAskDelete(sel), null, "delete");                     // #579: one confirmation with the count
   m.dataset.mt = "multi:" + n;
   placeMenu(m, e.clientX, e.clientY);
   return true;
 }
-/* goal fh098 FR-ENTRY-05: the explorer menu of a non-note, non-canvas file (image, PDF, audio, ...). Stock lists
-   "Open version history" there too (the modal then offers no snapshot: only Markdown is snapshotted). */
-function otherFileMenu(e, p) {
-  if (treeMultiMenu(e, p)) return;
+/* #611 — ONE FILE MENU for every file type. Before this there were three explorer builders picked by row type
+   (noteMenu / canvasFileMenu / otherFileMenu) and the tab / "More options" menu carried file rows for notes only,
+   so the same right-click gave a different list per type and the plugin "file-menu" event fired for notes only.
+   Stock 1.13.7 (black box, goal ctx-menu RECON.md §2) shows ONE list for every file type; only Markdown adds
+   "Merge entire file with...". fileMenuRows() is the single source of truth for that list: the rows, their
+   order, the separators, the labels (I18N.m), the handler of each row per file kind, the disabled reason of a
+   row this build cannot back, Delete's danger style, and the ONE place the "file-menu" plugin event is fired.
+   R: the host menu — item(label, fn, why, warn) (why != null = disabled with that reason), sep(), plugin(src).
+   where: "explorer" (the row menu) | "tab" (the file block of a tab / "More options" menu; stock's order there
+   is Rename / Move / Bookmark first, Delete file last, plus Reveal file in navigation).
+   o (tab only): { hdr, rename, move, typeRows, midRows } — the tab menu's own verbs for its view (a note tab renames in
+   its header and moves through the in-place folder list, and adds its note-only rows). */
+const fmKind = p => /\.md$/i.test(p) ? "md" : /\.canvas$/i.test(p) ? "canvas" : "file";
+const fmOpener = p => Ed.isPdf(p) ? openPdf : Ed.isImg(p) ? openImage : Ed.isAudio(p) ? openAudio : /\.excalidraw$/i.test(p) && excalOn() ? openExcal : bsOpens(p) ? openBase : null;   // goal bases-p2: a .base opens the table view while Bases is on
+/* #611 Make a copy for every non-canvas file (a canvas keeps cvCopy): copy_file = binary-safe copy to stock's
+   "<name> 1.<ext>" next to it; then the tree lists it and it opens where this app has a view for its type. */
+async function fmCopy(p) {
+  for (const g of groups()) await flushSave(g);   // a pending note edit lands before its bytes are copied
+  const isEx = /\.excalidraw(\.md)?$/i.test(p);
+  if (isEx && EXCAL && typeof EXCAL.flush === "function") {
+    // flush() does not throw for a failed save: it returns the paths still dirty. A drawing that could not be saved
+    // is not copied (the copy would hold the stale bytes on disk); its view already shows the save error.
+    let left;
+    try { left = await EXCAL.flush(); } catch (e) { console.error("[excalidraw] flush before copy:", e); left = [p]; }
+    if (Array.isArray(left) && left.includes(p)) { say("The drawing could not be saved, so it was not copied"); return null; }
+  }
+  let np;
+  try { np = await inv("copy_file", { path: p }); } catch (err) { say(String(err && err.message || err)); return null; }
+  await refreshTree();
+  // the copy opens in a NEW tab (as cvCopy -> openCanvas does), never replacing the tab the user is in
+  if (/\.md$/i.test(np)) await openNewTab(np.replace(/\.md$/i, ""));
+  else { const f = fmOpener(np); if (f) await f(np, null, "tab"); }
+  return np;
+}
+/* #611 Open in default app (consent dialog on every open, Rust file_open_default) / Show in system explorer (the
+   file's folder, Rust file_reveal): a refusal or a Deny is shown, never swallowed */
+function fmShell(cmd, p) {
+  return inv(cmd, { path: p }).catch(err => say(String(err && err.message || err)));
+}
+function fileMenuRows(R, p, where, o) {
+  o = o || {};
+  const k = fmKind(p), nm = k === "md" ? wsPathIn(p) : null, tab = where === "tab";
+  const { item, sep } = R;
+  const run = fn => () => { closeMenu(); fn(); };
+  const open = how => {                   // how: "tab" | "split"
+    if (k === "md") return how === "split" ? run(() => splitWith(fg(), "row", mkTab(nm))) : run(() => openNewTab(nm));
+    if (k === "canvas") return run(() => openCanvas(p, how === "split" ? "split" : undefined));
+    const f = fmOpener(p);
+    return f ? run(() => f(p, null, how)) : null;
+  };
+  const bmOn = k === "md" ? bmCache.includes(nm) : bmHasPath(p);
+  const bookmark = () => item(bmOn ? I18N.m("Remove bookmark") : I18N.m("Bookmark..."), run(() => k === "md" ? toggleBm(nm) : toggleBmPath(p)), null, bmOn ? "removeBookmark" : "bookmark");
+  const move = () => item(I18N.m("Move file to..."), o.move || run(() => openMoveModal(p)), null, "moveFileTo");   // #485: the folder prompt, by kind (movePathTo)
+  const rename = () => item(I18N.m("Rename..."), o.rename || run(() => {
+    if (k === "md") { if (!exRenStart("note", nm)) rowOpen(nm).then(() => { const g = fg(), t = g && g.active >= 0 ? g.tabs[g.active] : null; if (t && !t.kind && t.name === nm) cmdRename(); }); }
+    else if (k === "canvas") { if (!exRenStart("canvas", p)) cvRename(p); }
+    else exRenStart("file", p);
+  }), null, "rename");
+  const del = label => item(label,
+    run(() => k === "md" ? askDelete(nm) : k === "canvas" ? cvDelete(p) : fopsAskDelete([p])), null, "delete");   // #345: danger, every type
+  const merge = () => { if (k === "md") item(I18N.m("Merge entire file with..."), null, "Missing subsystem: file merge — no command concatenates one note into another (a suggester with four modifier behaviours)", "mergeFile"); };
+  const copyPath = () => item(I18N.m("Copy path"), run(() => fopsCopyPaths([p])), null, "copyPath");   // #579: clip_set_text
+  const history = () => { if (frOn()) item(I18N.m("Open version history"), run(() => FR.open(p)), null, "fileVersionHistory"); };   // goal fh098: File recovery (absent while it is off)
+  const system = () => {
+    item(I18N.m("Open in default app"), run(() => fmShell("file_open_default", p)), null, "openInDefaultApp");   // #611: consent dialog on every open
+    item(I18N.m("Show in system explorer"), run(() => fmShell("file_reveal", p)), null, "showInSystemExplorer");      // #611: the file's folder (reveal_vault's opener)
+  };
+  if (!tab) {
+    const ot = open("tab"), os = open("split"), why = I18N.m("This file type has no view in this app");
+    item(I18N.m("Open in new tab"), ot, ot ? null : why, "openInNewTab");
+    item(I18N.m("Open to the right"), os, os ? null : why, "openToRight");
+    item(I18N.m("Open in new window"), null, DIS_WIN, "openNewWindow");
+    sep();
+    item(I18N.m("Make a copy"), run(() => k === "canvas" ? cvCopy(p) : fmCopy(p)), null, "makeCopy");   // #611: every type (copy_file: binary-safe)
+    move();
+    bookmark();
+    merge();
+    sep();
+    copyPath();
+    sep();
+    if (frOn()) { history(); sep(); }
+    system();
+    R.plugin("file-explorer-context-menu");   // plugin rows: their own group before Rename / Delete (stock)
+    sep();
+    rename();
+    del(I18N.m("Delete"));
+    return;
+  }
+  rename();
+  move();
+  bookmark();
+  merge();
+  if (o.typeRows) o.typeRows();
+  sep();
+  if (o.midRows) { o.midRows(); sep(); }
+  copyPath();
+  sep();
+  history();
+  item(I18N.m("Open linked view"), null, "Missing subsystem: submenu panels in ctxmenu — four of its five children already have backends here (R7 local graph, backlinks, outgoing, outline), so this is the highest-value row in this list", "openLinkedView");
+  sep();
+  system();
+  item(I18N.m("Reveal file in navigation"), run(() => bmReveal(k === "md" ? nm : p)), null, "revealFileInNavigation");   // WIRED: bmReveal (R38.28)
+  R.plugin(o.hdr ? "more-options" : "tab-header");
+  sep();
+  del(I18N.m("Delete file"));
+}
+/* the explorer row menu (note, canvas and every other file row): a multi selection keeps its own menu
+   (treeMultiMenu, as stock); otherwise fileMenuRows on a .ctxmenu. [mt:<kind>:<name>] as before. */
+function fileMenu(e, p) {
+  if (treeMultiMenu(e, p)) return;          // FR-ENTRY-04: a multi selection has its own menu
   e.preventDefault();
   e.stopPropagation();
   closeMenu();
   const m = document.createElement("div");
   m.className = "ctxmenu";
   const { item, sep } = bmMenuItems(m);
-  item(I18N.m("Move file to..."), () => openMoveModal(p));   // #485: stock's folder prompt
-  item(bmHasPath(p) ? "Remove bookmark" : "Bookmark", () => toggleBmPath(p));
-  if (frOn()) { sep(); item(I18N.m("Open version history"), () => FR.open(p)); }
-  sep();
-  item(I18N.m("Rename..."), () => exRenStart("file", p));   // #485: inline in the row, the extension kept
-  m.dataset.mt = "file:" + p.replace(/[|\]]/g, "");
-  placeMenu(m, e.clientX, e.clientY);
-}
-function noteMenu(e, nm) {                 // right-click a tree note row
-  if (treeMultiMenu(e, wsPathOut(nm))) return;   // FR-ENTRY-04: a multi selection has its own menu
-  e.preventDefault();
-  e.stopPropagation();
-  closeMenu();
-  const m = document.createElement("div");
-  m.className = "ctxmenu";
-  const mkItem = (label, fn, warn) => {     // warn: stock's destructive row (.is-warning = --text-error ink, #345)
-    const d = document.createElement("div");
-    d.textContent = label;
-    if (warn) d.className = "is-warning";
-    d.onmousedown = ev => ev.stopPropagation();
-    d.onclick = () => { closeMenu(); fn(); };
-    m.appendChild(d);
-  };
-  /* opentab REQ-10/11/12/16: Obsidian 1.13.7's file menu opens with this group (recon c07-b.json) */
-  { const { item, sep } = bmMenuItems(m);
-    item(I18N.m("Open in new tab"),    () => openNewTab(nm));                     // WIRED: REQ-11
-    item(I18N.m("Open to the right"),  () => splitWith(fg(), "row", mkTab(nm)));  // WIRED: REQ-12, the bookmark menu's verb
-    item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into");   // REQ-16 EXCEPTION
-    sep(); }
-  mkItem(bmCache.includes(nm) ? "Remove bookmark" : "Bookmark", () => toggleBm(nm));
-  /* goal fh098 / stock A16: the file menu's "Open version history" opens the File recovery modal for this note (stock
-     routes it through the Sync modal's "Open local history"; this build has no Sync, RESULT.md DEVIATIONS). Absent while
-     File recovery is off: there is nothing to open (stock A17 shows no row without its history provider). */
-  if (frOn()) mkItem(I18N.m("Open version history"), () => FR.open(nm + ".md"));
-  /* CVR-A-087 / issue #101: the row names the note, so its menu renames it — IN THE ROW, as stock
-     (exRenStart): no tab is opened or navigated, no modal. The disk move and the link prompt stay
-     renameThenAsk's. Only a row that is not painted (never, from its own menu) falls back to F2's prompt. */
-  mkItem("Rename...", async () => {
-    if (exRenStart("note", nm)) return;
-    await rowOpen(nm);
-    const g = fg(), t = g && g.active >= 0 ? g.tabs[g.active] : null;
-    if (t && !t.kind && t.name === nm) cmdRename();
-  });
-  /* R24.7: Delete lives HERE, on the explorer row, because that is where the
-     user is when they decide a note is finished — and it opens a question, not
-     a deletion. askDelete does no I/O of its own beyond counting the inbound
-     links the confirmation has to state. */
-  mkItem("Delete", () => askDelete(nm), true);   // #345: .is-warning, like stock's file-menu Delete
-  /* [mt:note:<name>] — WHICH ROW the browser's hit test actually handed us. The
-     explorer row is found by OCR in the harness, and R20.8's lesson applies
-     harder here than it did for tabs: an OCR row miss followed by "Delete" would
-     delete a note nobody named and still look green. */
-  m.dataset.mt = "note:" + nm;
-  if (PMENU) PMENU.fileMenu(m, nm, "file-explorer-context-menu");   // plugin-views: workspace "file-menu" rows, after a rule
+  fileMenuRows({ item, sep, plugin: src => (PMENU && PMENU.filePathMenu ? PMENU.filePathMenu(m, p, src) : 0) }, p, "explorer");
+  const k = fmKind(p);
+  m.dataset.mt = k === "md" ? "note:" + wsPathIn(p) : (k === "canvas" ? "canvas:" : "file:") + p.replace(/[|\]]/g, "");
   placeMenu(m, e.clientX, e.clientY);   /* R22: viewport-clamped by measured size */
 }
+function noteMenu(e, nm) { fileMenu(e, wsPathOut(nm)); }   // calendar.js calls it with a note name
 
 /* graphctx GC29-GC31 (recon-graphctx §6): right-click a graph node. Stock opens its FILE
    menu at the pointer for a resolved note (global and local alike) and for an attachment
@@ -2958,17 +3072,19 @@ function graphNodeMenu(e, hit, scope) {
   const label = () => {
     const d = document.createElement("div");
     d.className = "mlbl";
-    d.textContent = nm.split("/").pop();
+    const base = nm.split("/").pop();          // #639: a long file name is clipped (OMenu.clip), the full name on hover
+    d.textContent = OMenu.clip(base, USER_ROW_MAX);
+    if (d.textContent !== base) d.title = OMenu.clip(base, 200);
     m.appendChild(d);
   };
   label();
   const groupsOf = [];
   if (note) {
-    groupsOf.push([["Open in new tab", () => openNewTab(nm)]]);                       // WIRED: openNewTab (opentab REQ-8/9)
-    groupsOf.push([["Move file to...", null],                                          // WIRED below: moveNoteTo behind the in-place folder list (R38.16)
-                   [bmCache.includes(nm) ? "Remove bookmark" : "Bookmark...", () => toggleBm(nm)]]);   // WIRED: toggleBm (R20.4)
-    groupsOf.push([["Reveal file in navigation", () => bmReveal(nm)]]);                // WIRED: bmReveal (R38.28)
-    groupsOf.push([["Delete file", () => askDelete(nm), "del"]]);                      // WIRED: askDelete, the link-counting confirmation (R38.29)
+    groupsOf.push([[I18N.m("Open in new tab"), () => openNewTab(nm), "openInNewTab"]]);                       // WIRED: openNewTab (opentab REQ-8/9)
+    groupsOf.push([[I18N.m("Move file to..."), null, "moveFileTo"],                                          // WIRED below: moveNoteTo behind the in-place folder list (R38.16)
+                   [bmCache.includes(nm) ? I18N.m("Remove bookmark") : I18N.m("Bookmark..."), () => toggleBm(nm), bmCache.includes(nm) ? "removeBookmark" : "bookmark"]]);   // WIRED: toggleBm (R20.4)
+    groupsOf.push([[I18N.m("Reveal file in navigation"), () => bmReveal(nm), "revealFileInNavigation"]]);                // WIRED: bmReveal (R38.28)
+    groupsOf.push([[I18N.m("Delete file"), () => askDelete(nm), "del", "delete"]]);                      // WIRED: askDelete, the link-counting confirmation (R38.29)
   }
   const pickFolder = async () => {
     let fl = [];
@@ -2978,7 +3094,7 @@ function graphNodeMenu(e, hit, scope) {
     label();
     sep();
     if (here) item(I18N.m("(vault root)"), () => moveNoteTo(nm, ""));
-    for (const f of fl) if (f !== here) item(f, () => moveNoteTo(nm, f));
+    for (const f of fl) if (f !== here) userRow(f, s => item(s, () => moveNoteTo(nm, f)), m);
     if (m.children.length === 2) item(I18N.m("(no other folder)"), () => {});
     clampMenu(m);                        // re-clamp NOW: updateTitle() below must publish [mg:]/[mgy:] of the PLACED list
     setTimeout(() => { clampMenu(m); updateTitle(); }, 0);   // late layout (fonts/async rows) re-clamps AND re-publishes
@@ -2986,17 +3102,18 @@ function graphNodeMenu(e, hit, scope) {
   };
   for (const grp of groupsOf) {
     sep();
-    for (const [l, fn, cls] of grp) {
-      if (l === "Move file to...") {
+    for (const [l, fn, cls, icon] of grp) {
+      if (icon === "moveFileTo") {          // the in-place folder picker (the label is localized)
         const d = document.createElement("div");
         d.textContent = l;
+        if (icon) d.insertBefore(menuIconEl(icon), d.firstChild);
         d.onmousedown = ev => ev.stopPropagation();
         d.onclick = () => pickFolder();          // the menu stays open and becomes the folder list
         m.appendChild(d);
         continue;
       }
-      item(l, fn);
-      if (cls) m.lastChild.className = cls;
+      item(l, fn, null, icon);
+      if (cls) m.lastChild.classList.add(cls);   // "del" joins .is-warning (the trash row's ink)
     }
   }
   m.dataset.mt = "gnode:" + scope + ":" + (note ? "note" : "att") + ":" + nm.replace(/[|\]:]/g, "");
@@ -3050,6 +3167,7 @@ async function writeNote(name, content, expect) {   // every save funnels here s
   return r;
 }
 async function afterWrite(name) {           // bookkeeping shared by write + create
+  feTouch();                                // #626: under a time order the written file moves
   markStale(name);                          // R20: inactive tabs on this note re-read on activation
   const fresh = !notesCache.includes(name);
   blInvalidate(fresh ? null : name);        // pf-save: only a status bar showing THIS existing note keeps its backlink count
@@ -3064,6 +3182,7 @@ async function afterWrite(name) {           // bookkeeping shared by write + cre
      any other note, a NEW note: refresh as before. */
   if (rightOpen && (fresh || rTab !== "bl" || name !== rpNote || rpNote === "-")) rSchedule();   // rsidebar: list panes refresh (200ms)
   if (CAL) CAL.touched([name]);             // goal cal-core: this note's dots / task mark re-read (that note only)
+  basesTouched();                           // goal bases-p2: open bases re-query at once (in-app write, no tick wait, §4.5)
 }
 
 /* F1 (dataloss-audit): a save that did not land must be VISIBLE and must not
@@ -3117,8 +3236,8 @@ function saveCleared() {
 // the flush, which is what typing J compares a disk sample against (the native
 // title is an async IPC behind the save, so a bare [buf:] can predate it).
 let svqN = 0, svqB = 0;
-function svqTok() { return " [svq:" + svqN + "," + svqB + "]"; }
-// truthy == the bytes are on disk (the stamp string when the backend sent one); with
+/*#census*/function svqTok() { return " [svq:" + svqN + "," + svqB + "]"; }
+/*#/census*/// truthy == the bytes are on disk (the stamp string when the backend sent one); with
 // `expect` (pf-save, saveBuf1 only) null == the disk is no longer that stamp, nothing written
 // as-encode (#474): svqB comes from the write result (the backend's UTF-8 byte count). It used to be
 // `new TextEncoder().encode(content).length` here: a whole-note encode on the main thread after
@@ -3209,15 +3328,15 @@ function mkGroup() {
     // (phases hdrdragwm/wmframe) — divergence recorded in the recon README.
     '<div class="tabbar workspace-tab-header-container"><div class="navbtns">' +
       '<button class="navbtn navback" title="Navigate back" disabled>' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 5l-7 7 7 7"/></svg></button>' +
+        lucideSvg("chevron-left") + '</button>' +
       '<button class="navbtn navfwd" title="Navigate forward" disabled>' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 5l7 7-7 7"/></svg></button>' +
+        lucideSvg("chevron-right") + '</button>' +
     '</div><div class="tabs workspace-tab-header-container-inner"></div>' +
     '<button class="modebtn" hidden></button>' +   // graphhdr: born hidden — updateModeBtn shows it once a NOTE is active (a split with no tab never renders tabs)
     // graphhdr REQ-5: Obsidian's ⋮ "More options" (lucide-more-vertical) at the header's
     // right end on EVERY main-area view kind; its menu depends on the kind (hdrMenu).
     '<button class="morebtn" title="More options" aria-label="More options">' +
-      '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button></div>' +
+      lucideSvg("ellipsis-vertical") + '</button></div>' +
     '<div class="content">' +
       '<canvas class="graph" hidden></canvas>' +
       '<div class="ac" hidden></div>' +
@@ -3578,7 +3697,8 @@ function wsSide(which) {
   // R28.11: a sidebar leaf carries its OWN view state, not just which pane is
   // showing. Obsidian's search leaf comes back still holding its query, so the
   // query travels in the leaf's state where Obsidian puts it.
-  const lst = which === "left" && sidePane === "search" ? { query: $("sinput").value } : {};
+  const lst = which === "left" && sidePane === "search" ? { query: $("sinput").value }
+    : view === "file-explorer" ? { sortOrder: feSortRaw } : {};   // #626: the explorer's order, where the reference app writes it
   if (wsSideRaw[which]) return wsSideKeep(which, view, open, lst);
   const o = { id: wsIdOf(wsIds, which), type: "split", direction: "horizontal",
               children: [{ id: wsIdOf(wsIds, which + "tabs"), type: "tabs",
@@ -3620,6 +3740,11 @@ function wsSideKeep(which, view, open, lst) {
   if (hit && lst.query !== undefined) {
     const ls = hit.tn.children[hit.i].state;
     ls.state = Object.assign({}, ls.state && typeof ls.state === "object" ? ls.state : {}, lst);
+  }
+  // #626: the file-explorer leaf carries the sort order whichever pane is showing; its other keys ride through
+  if (which === "left") for (const tn of wsSideTabs(o)) for (const l of tn.children) {
+    if (!l || !l.state || l.state.type !== "file-explorer") continue;
+    l.state.state = Object.assign({}, l.state.state && typeof l.state.state === "object" ? l.state.state : {}, { sortOrder: feSortRaw });
   }
   if (open) delete o.collapsed; else o.collapsed = true;
   return o;
@@ -3963,6 +4088,12 @@ function wsSidesIn(doc) {
   const lOpen = !(doc.left && doc.left.collapsed === true);
   const rOpen = !!(doc.right && doc.right.collapsed !== true);
   const ls = wsSideLeaf(doc.left), rs = wsSideLeaf(doc.right);
+  // #626: the explorer's sort order from its leaf (showing or not); absent = File name (A to Z)
+  let fso;
+  if (doc.left && Array.isArray(doc.left.children)) for (const tn of wsSideTabs(doc.left)) for (const l of tn.children || []) {
+    if (fso === undefined && l && l.state && l.state.type === "file-explorer" && l.state.state && typeof l.state.state === "object") fso = l.state.state.sortOrder;
+  }
+  if ((typeof fso === "string" ? fso : ExplorerSort.DEFAULT) !== feSortRaw) { feSortSet(fso, true); feResort(); }
   if (ls) {
     const p = WS_VIEW_L_IN[ls.type];
     if (p && p !== sidePane) setPane(p);
@@ -4109,11 +4240,11 @@ function wsmRender() {
     nm.onclick = async () => { wsmClose(); await wsmLoad(n); };
     const rn = document.createElement("button");
     rn.className = "wsmbtn wsmrn"; rn.title = "Rename"; rn.setAttribute("aria-label", "Rename");
-    rn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+    rn.innerHTML = lucideSvg("pen-line");
     rn.onclick = () => { wsmRen = n; wsmRender(); updateTitle(); };
     const dl = document.createElement("button");
     dl.className = "wsmbtn wsmdel"; dl.title = "Delete"; dl.setAttribute("aria-label", "Delete");
-    dl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
+    dl.innerHTML = lucideSvg("trash");
     dl.onclick = () => wsmOp("delete", n);
     row.append(nm, rn, dl);
     box.appendChild(row);
@@ -4163,6 +4294,7 @@ async function cmdWsmLoad() {
 /* census [wsm:<saves>,<loads>|<active>|<name>;<name>…|<open 0/1>] + while the modal is open
    [wsmxy:in=x,y|save=x,y|<name>=load x,y;rename x,y;delete x,y|…] painted centres a driver clicks,
    [wsmerr:<last refusal>] when one is up, [ribbon:wsm@x,y] for the ribbon button */
+/*#census-fn*/
 function wsmTok() {
   const q = s => String(s).replace(/[|\];,=@[]/g, "_");
   const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.left + r.width / 2) + "," + Math.round(r.top + r.height / 2); };
@@ -4209,6 +4341,13 @@ const OVF_SCROLL = "#tree,#sresults,#bmlist,.rlist,.lp,.preview,.editor,.ac," +
    never a scrollbar, never a spill. The box itself is still checked (viewport bounds, and sh+ the moment its
    overflow is not hidden any more), but the walk does not descend: a clipped child cannot paint outside it. */
 const OVF_CLIP = "#ribbon";
+/* OVF_SCROLLBOX: popups that SCROLL by design and float over the frame: the tab/row .ctxmenu (style.css:
+   max-height 100vh; overflow: hidden auto) and an OMenu root .menu[data-om] (menu.css: the ROOT is the scroller;
+   its .menu-scroll child is a plain block, so listing that would still flag it). A menu taller than the
+   window scrolls its rows; the scrolled-out rows are content, like #tree's, not a spill. Unlike OVF_SCROLL the
+   BOX itself is still checked against the viewport (a menu placed past the edge stays an offender); only its
+   rows are not walked. ovfScan only: sbarTok (noscroll) is unchanged and still reports a menu scrollbar. */
+const OVF_SCROLLBOX = ".ctxmenu,.menu[data-om]";
 function ovfName(el) {              // short, stable selector for a failure message
   const c = (el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className) || "";
   const k = String(c).trim().split(/\s+/).filter(Boolean).slice(0, 2).map(x => "." + x).join("");
@@ -4266,7 +4405,7 @@ function ovfScan() {
       else if (r.bottom > vh + 1) why = "b" + Math.round(r.bottom) + ">" + vh;
       else if (r.left < -1) why = "l" + Math.round(r.left);
       else if (r.top < -1) why = "t" + Math.round(r.top);
-      const sub = c.matches(OVF_CLIP) ? 0 : walk(c);         // clip container: check the box, not its clipped contents
+      const sub = c.matches(OVF_CLIP) || c.matches(OVF_SCROLLBOX) ? 0 : walk(c);   // clip / scrolling popup: check the box, not its clipped or scrolled rows
       if (why) {
         n++;
         // a LEAF offender is overflowed by a child the walk does not check
@@ -4286,6 +4425,7 @@ function ovfScan() {
    the root first. Allowed scroll containers (OVF_SCROLL) carry a leading "*"; the noscroll phase
    fails on the root or on any un-starred entry. ovfScan cannot see these: it only counts boxes whose
    overflow is VISIBLE, and it skips the allowed containers' subtrees. */
+/*#census-fn*/
 function sbarTok() {
   const de = document.documentElement, out = [];
   let n = 0;
@@ -4350,6 +4490,7 @@ document.addEventListener("selectionchange", () => {
    file on this launch; dropped = leaves whose file was gone and which were
    dropped instead of failing the restore (R28.17). A degrade that silently
    did nothing and a degrade that dropped a leaf are different numbers. */
+/*#census-fn*/
 function wsTok() {
   return " [wstabs:" + groups().map(h => h.tabs.map(x =>
         (x.kind ? x.kind : titleOf(x.name)) + ":" + (x.kind ? "-" : (MODE_ABBR[x.mode] || "?"))).join(",")).join("|") + "]" +
@@ -4357,6 +4498,7 @@ function wsTok() {
 }
 // W4: the kept-but-unviewable leaves, by Obsidian type, in layout order; the
 // right-sidebar leaf types as they will be written (only while a file supplied them)
+/*#census-fn*/
 function wsUnkTok() {
   const u = [];
   for (const h of groups()) for (const x of h.tabs) if (x.kind === "unk") u.push(x.utype);
@@ -4369,6 +4511,7 @@ function wsUnkTok() {
 // G2 (goal gatetrain): the registered census tokens from ui/census.js, in
 // registration order. typeof guard: a page that failed to load census.js must
 // still publish every inline token. A throwing token is named, not swallowed.
+/*#census-fn*/
 function censusToks() {
   if (typeof CENSUS === "undefined") return "";
   let s = "";
@@ -4424,6 +4567,7 @@ function bmCaState() {
   const k = caCounts(), n = k.bn, c = k.bc;
   return { c, n, lab: n ? (c === n ? "E" : "C") : bmCaFlag };
 }
+/*#census-fn*/
 function foldTok() {
   const f = feCaState(), b = bmCaState();
   return " [fold:fe" + f.c + "/" + f.n + ":" + f.lab + ",bm" + b.c + "/" + b.n + ":" + b.lab + "]";
@@ -4433,8 +4577,8 @@ function foldTok() {
    OUT when it is Expand (recon-collapseall Q3: a glyph flip, NO state highlight —
    the hover background every #bar button has is all Obsidian paints). Written only
    when it changes: updateTitle runs this on every census tick. */
-const CA_IN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 20l5-5 5 5M7 4l5 5 5-5"/></svg>';
-const CA_OUT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15l5 5 5-5M7 9l5-5 5 5"/></svg>';
+const CA_IN = lucideSvg("chevrons-down-up");
+const CA_OUT = lucideSvg("chevrons-up-down");
 function caFace(btn, lab) {
   if (!btn || btn.dataset.ca === lab) return;
   btn.dataset.ca = lab;
@@ -4444,6 +4588,7 @@ function caFace(btn, lab) {
 /* [fecab:x0-x1,y] / [bmcab:x0-x1,y] — the toggle's PAINTED rect (x span, centre y),
    so a phase clicks what it measured (lessons/a-phase-must-not-own-a-layout.md).
    Only while the button paints: a hidden pane's button has a zero rect. */
+/*#census-fn*/
 function cabTok(id, name) {
   const b = $(id);
   if (!b) return "";
@@ -4459,6 +4604,7 @@ function cabTok(id, name) {
    VISIBLE bookmarks-header icons (stock: 3/4), its live title (the tooltip text,
    read from the DOM, not from pixels), and the header row's painted rect, so a
    phase asserts the toggle sits IN the top row at stock's position. */
+/*#census-fn*/
 function bmHdrTok() {
   const bar = $("bmbar"), btn = $("bmcabtn");
   if (!bar || !btn) return "";
@@ -4628,7 +4774,7 @@ function utBuild() {             // pane/focus census in the window title (headl
   const nf = document.querySelectorAll("#main .pane.focused").length;
   const fx = (state.root.fractions || []).map(f => f.toFixed(2)).join(",");
   let lg = "";                    // M8: first localgraph tab -> [lg:<center>@<depth>]
-  // graph-parity: settled node screen coords (<= 32 nodes; the fast-mode smoke vault is 17 incl. ghosts) -> [lgpos:A@x,y|B@x,y]
+  /*#census*/// graph-parity: settled node screen coords (<= 32 nodes; the fast-mode smoke vault is 17 incl. ghosts) -> [lgpos:A@x,y|B@x,y]
   // for the first localgraph group (+ [lgt:<tab title>]), [ggpos:...] for a
   // focused global graph;
   // [lgl:<note>] = the lg tab's LINKED group's active note; [chain:N] = tabs
@@ -5221,7 +5367,7 @@ function utBuild() {             // pane/focus census in the window title (headl
   // nor starve later updates (the old promise-chain stalled forever on one)
   pushTitle(t);
   wsTouch();   // R28.3: every mutation already funnels through here — arm the layout write
-}
+/*#/census*/}
 let tSending = false, tWant = "";
 /* #144 toggle 12: while the process runs in lockdown (latched at start; security.js sets
    window.__osLockdown from security_get) the WINDOW title carries " — Lockdown", inserted
@@ -5271,7 +5417,8 @@ function findParent(node, target, parent = null) {
 
 async function splitGroup(g, dir, ti) {  // duplicate g's tab ti into a new sibling group
   const src = g.tabs[ti];
-  if (src && src.kind === "unk") {         // W4: a kept leaf duplicates as itself under a NEW id (two leaves never share one)
+  if (!src) return;                        // #614: an empty tab (the "New tab" leaf, ti -1) has nothing to split — no entry point splits it
+  if (src.kind === "unk") {         // W4: a kept leaf duplicates as itself under a NEW id (two leaves never share one)
     const id = wsId(), raw = wsClone(src.raw);
     raw.id = id; delete raw.group;
     return splitWith(g, dir, { kind: "unk", name: src.name, utype: src.utype, raw, lid: id, mode: "source", hist: [], hpos: -1 });
@@ -5285,7 +5432,7 @@ async function splitGroup(g, dir, ti) {  // duplicate g's tab ti into a new sibl
   if (src && src.kind === "lg")
     return splitWith(g, dir, { kind: "lg", name: src.name, center: src.center, depth: src.depth,
                                inc: src.inc, out: src.out, inter: src.inter, opts: src.opts, mode: "source", hist: [], hpos: 0 });
-  const t = src ? Object.assign(mkTab(src.name), { src: !!src.src, mode: src.mode }) : null;   // #16: BOTH bits ride along (sub-mode survives a split of a reading tab)
+  const t = Object.assign(mkTab(src.name), { src: !!src.src, mode: src.mode });   // #16: BOTH bits ride along (sub-mode survives a split of a reading tab)
   await splitWith(g, dir, t);
 }
 
@@ -5322,7 +5469,7 @@ async function splitWith(g, dir, tab) {  // insert a new sibling group carrying 
   placeRToggle();
   updateTitle();
   focusGroup(ng);
-  if (ng.active >= 0) await loadActive(ng);
+  await loadActive(ng);                  // #614: a group born without a tab (Create note to the right) paints as the empty "New tab" leaf — header, ✕, empty state — never a bare pane nothing can close
   });
 }
 
@@ -5390,7 +5537,9 @@ async function collapseGroup(g, via) {  // R6.5: closing the last tab removes th
 let menuEl = null;
 // the context menu carries no census, so smoke had to OCR it (flaky under llvmpipe).
 // placeMenu()/closeMenu() publish the live item labels as [menu:a|b|c] instead.
-function menuTok() {   // [menu:<labels>] + [mg:<left>,<first row centre y>,<row pitch>] — MEASURED, so a
+// [menu:<labels>] + [mg:<left>,<first row centre y>,<row pitch>] — MEASURED, so a
+/*#census-fn*/
+function menuTok() {
   if (!menuEl) return "";                      // driver clicks item i at (left+20, centre + pitch*i) with no
   // bmmenu: a separator child (div.sep) reads as "---", so the census spells the list the way
   // docs/recon-bmmenu/README.md does; no other menu has one, so their tokens are unchanged.
@@ -5420,11 +5569,21 @@ function menuTok() {   // [menu:<labels>] + [mg:<left>,<first row centre y>,<row
   const cy = d => { const b = d.getBoundingClientRect(); return Math.round(b.top + b.height / 2); };
   const mgy = om || [...k].some(isSep) ? " [mgy:" + [...k].map(cy).join("|") + "]" : "";
   return " [menu:" + lbl + "] [mg:" + Math.round(menuEl.getBoundingClientRect().left) + "," +
-         Math.round(a.top + a.height / 2) + "," + Math.round(pitch) + "]" + mt + md + mgy + (om ? omSubTok() : "");
+         Math.round(a.top + a.height / 2) + "," + Math.round(pitch) + "]" + mt + md + mgy + miconTok(k, isSep) + (om ? omSubTok() : "");
 }
-/* #37 [menu2:<labels>] [mg2:<left>] [mgy2:<centres>] [mdis2:] — the OPEN submenu (a sibling
+/* pr619 all-menus: [micon:<n1>|<n2>|…] = the PUBLIC Lucide name of each row's glyph, in [menu:] order
+   ("---" a separator, "-" a row without a glyph). Read from the rendered svg class "lucide-<name>" (the
+   name a DevTools Elements view shows), never from path geometry, so a Lucide re-pin keeps it stable. */
+function miconName(d) {
+  const s = d.querySelector('svg[class*="lucide-"]');
+  const c = s ? [...s.classList].find(x => /^lucide-/.test(x)) : null;
+  return c ? c.slice(7) : "-";
+}
+/*#census*/function miconTok(k, isSep) { return " [micon:" + [...k].map(d => isSep(d) ? "---" : miconName(d)).join("|") + "]"; }
+/*#/census*//* #37 [menu2:<labels>] [mg2:<left>] [mgy2:<centres>] [mdis2:] — the OPEN submenu (a sibling
    div.menu, ui/menu.js), same grammar as the root's; [msel:<label>] the keyboard-selected row
    of the deepest open menu (Up/Down/Right/Left are asserted on it). */
+/*#census-fn*/
 function omSubTok() {
   let s = "";
   const sub = menuEl._sub;
@@ -5433,7 +5592,8 @@ function omSubTok() {
     const d2 = r.map((d, i) => d.classList.contains("is-disabled") ? i + 1 : 0).filter(Boolean);
     s += " [menu2:" + r.map(OMenu.census.label).join("|") + "] [mg2:" + Math.round(sub.getBoundingClientRect().left) + "]" +
       " [mgy2:" + r.map(d => { const b = d.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }).join("|") + "]" +
-      (d2.length ? " [mdis2:" + d2.join("|") + "]" : "");
+      (d2.length ? " [mdis2:" + d2.join("|") + "]" : "") +
+      " [micon2:" + r.map(d => d.classList.contains("menu-separator") ? "---" : miconName(d)).join("|") + "]";
   }
   const sel = OMenu.deepest(menuEl).querySelector(".menu-item.selected");
   return s + (sel ? " [msel:" + OMenu.census.label(sel).replace(/[|\]]/g, "") + "]" + omHoverTok(sel) : "");
@@ -5441,6 +5601,7 @@ function omSubTok() {
 /* #37 theme compat: [mhbg:<computed bg of the selected row>|<our fallback, var(--border)>] —
    ui/menu.css paints a hovered/selected row var(--background-modifier-hover, var(--border));
    a theme that defines the stock variable (AnuPpuccin, Tokyo Night) must win over our own token. */
+/*#census-fn*/
 function omHoverTok(sel) {
   const p = document.createElement("div");
   p.style.cssText = "position:fixed;left:-9px;top:-9px;width:1px;height:1px;background-color:var(--border)";
@@ -5485,6 +5646,7 @@ document.addEventListener("contextmenu", e => {   // app-like: native menu never
   if (PMENU) PMENU.editorMenu(e);                   // plugin-views: workspace "editor-menu" (an editor EdMenu declines)
 });
 document.addEventListener("mousedown", e => {
+  if (menuEl && menuEl.dataset.fesort && e.target.closest && e.target.closest("#fesortbtn")) return;   // #626: the sort button's click toggles its own menu
   if (menuEl && !(menuEl.dataset.om ? OMenu.owns(menuEl, e.target) : menuEl.contains(e.target))) closeMenu();   // #37: an OMenu submenu is a SIBLING div.menu — a press in it is in the menu
 }, true);
 // S1 (docs/security-review.md): external links (a.ext from render) NEVER
@@ -5519,6 +5681,7 @@ const DIS_WIN = "Missing subsystem: a second OS window — single-window tauri a
    "Live preview / Source mode" pair: Obsidian has NO Live preview row, so the ✓
    moves out of the label TEXT into a marker element (#37: the row's .menu-item-icon) and the rendered
    label set equals Obsidian's character for character (R38.10). */
+/* BESPOKE glyphs (not Lucide): ICON_PIN, ICON_LINK and the GI_SVG 16-grid glyphs below are drawn for this app */
 const ICON_PIN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"' +
   ' stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h4l-.6 4.2 2.6 2.4H3.9l2.7-2.4z"/><path d="M8 8.6V14"/></svg>';
 /* gh-icons: linked-tab mark — two interlocking rounded links, drawn for this app */
@@ -5587,7 +5750,8 @@ async function closeAllTabs(g) {           // Close all: a split pane goes with 
    (close group, Pin, Link with tab..., Move to new window). Measured 1.13.7
    (docs/graphhdr/recon.md): markdown = the note rows; global graph = Split
    right, Split down, ---, Copy screenshot, Bookmark...; local graph = the same
-   without Bookmark...; empty tab = Split right, Split down. One builder for
+   without Bookmark...; empty tab = Split right, Split down (#614: not here —
+   no split from an empty tab, so its ⋮ is hidden). One builder for
    both menus, so a row wired (or disabled with a reason) in one is the same in
    the other. Census: [mt:hdr-<kind>:<label>] names the pane's view. */
 function hdrMenu(e, g) { tabMenu(e, g, g.active, true); }
@@ -5611,9 +5775,11 @@ function tabMenu(e, g, i, hdr) {
   };
   /* item(label, fn) wires a row; item(label, null, why) renders it DISABLED with
      `why` (the missing subsystem) as the hover title; chk adds the radio marker
-     as an ELEMENT so textContent — and therefore [menu:] — stays Obsidian's label. */
-  const item = (label, fn, why, chk, warn) =>   // chk: a RADIO row — true puts the check mark after the title (#214: no reserved gutter)
-    B.item({ title: label, fn: fn || undefined, why: why == null ? undefined : why, chk, warn });
+     as an ELEMENT so textContent — and therefore [menu:] — stays Obsidian's label.
+     icon is a SEMANTIC key of the shared icon registry (ui/icons.js): the row's
+     glyph is drawn by the one shared Lucide wrapper, at the shared size. */
+  const item = (label, fn, why, chk, warn, icon) =>   // chk: a RADIO row — true puts the check mark after the title (#214: no reserved gutter)
+    B.item({ title: label, fn: fn || undefined, why: why == null ? undefined : why, chk, warn, icon });
   const sep = () => B.sep();
   const inPlace = fill => {              // the ctxmenu's ONE submenu seam: rebuild in place (R13.1's pick list)
     B.clear();
@@ -5627,7 +5793,7 @@ function tabMenu(e, g, i, hdr) {
     for (const h of groups()) for (const t of h.tabs) {
       if (t === tab) continue;
       any = true;
-      item((t.kind === "gg" ? "Graph" : t.name.split("/").pop()), () => { closeMenu(); linkTabs(tab, t); });
+      userRow(t.kind === "gg" ? "Graph" : t.name.split("/").pop(), s => item(s, () => { closeMenu(); linkTabs(tab, t); }));
     }
     if (!any) item(I18N.m("(no other tabs)"));
   });
@@ -5637,24 +5803,24 @@ function tabMenu(e, g, i, hdr) {
     const here = tab.name.includes("/") ? tab.name.slice(0, tab.name.lastIndexOf("/")) : "";
     inPlace(() => {
       if (here) item(I18N.m("(vault root)"), () => { closeMenu(); moveNoteTo(tab.name, ""); });
-      for (const f of fl) if (f !== here) item(f, () => { closeMenu(); moveNoteTo(tab.name, f); });
+      for (const f of fl) if (f !== here) userRow(f, s => item(s, () => { closeMenu(); moveNoteTo(tab.name, f); }));
       if (!OMenu.census.rows(m).length) item(I18N.m("(no other folder)"));
     });
   };
-  if (hdr && !tab) {                     // graphhdr REQ-11: the empty tab's ⋮ — a split of an empty pane is an empty pane
-    item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", -1); });
-    item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", -1); });
-    place();
-    return;
-  }
+  // #611: the file block of this menu is fileMenuRows (the one file menu); plugin rows join through OMenu's seam
+  const fmR = fp => ({
+    item: (label, fn, why, icon, warn) => item(label, fn, why, undefined, warn, icon), sep,
+    plugin: src => { if (!PMENU || !PMENU.filePathMenu) return; const s = document.createElement("div"); PMENU.filePathMenu(s, fp, src); B.plugin(s); },
+  });
+  if (!tab) return;                      // #614: the empty tab has no rows — its only ones were Split right / Split down, and there is no split from an empty tab; the ⋮ itself is hidden (updateModeBtn)
   // ---- group 1, the close group. R38.31: the SET is the absence rule ----
   const n = g.tabs.length, rightmost = i === n - 1;
   if (!hdr) {
-  item(I18N.m("Close"), () => { closeMenu(); closeTab(g, i); });                        // WIRED: closeTab — flushes, focus to the NEXT tab (R38.3)
+  item(I18N.m("Close"), () => { closeMenu(); closeTab(g, i); }, undefined, undefined, undefined, "close");                        // WIRED: closeTab — flushes, focus to the NEXT tab (R38.3)
   if (n > 1) {
-    item(I18N.m("Close others"), () => { closeMenu(); closeOtherTabs(g, i); });         // WIRED (R38.4)
-    if (!rightmost) item(I18N.m("Close tabs after"), () => { closeMenu(); closeTabsAfter(g, i); });   // WIRED, absent when rightmost (R38.5)
-    item(I18N.m("Close all"), () => { closeMenu(); closeAllTabs(g); });                 // WIRED (R38.6)
+    item(I18N.m("Close others"), () => { closeMenu(); closeOtherTabs(g, i); }, undefined, undefined, undefined, "close");         // WIRED (R38.4)
+    if (!rightmost) item(I18N.m("Close tabs after"), () => { closeMenu(); closeTabsAfter(g, i); }, undefined, undefined, undefined, "close");   // WIRED, absent when rightmost (R38.5)
+    item(I18N.m("Close all"), () => { closeMenu(); closeAllTabs(g); }, undefined, undefined, undefined, "close");                 // WIRED (R38.6)
   }
   /* R38.31, the first absence rule: an INACTIVE tab's menu is the close group
      and NOTHING else (M5/M8, 4 rows not 28). Measured twice, and it is why
@@ -5663,10 +5829,29 @@ function tabMenu(e, g, i, hdr) {
   if (i !== g.active) { placeMenu(m, e.clientX, e.clientY); return; }
   sep();
   }                                      // !hdr: the close group is a TAB verb — Obsidian's ⋮ has none
-  const pinRow = () => item(tab.pinned ? "Unpin" : "Pin", () => { closeMenu(); togglePin(g, tab); });   // WIRED (R38.7)
+  const pinRow = () => item(tab.pinned ? "Unpin" : "Pin", () => { closeMenu(); togglePin(g, tab); }, undefined, undefined, undefined, tab.pinned ? "unpin" : "pin");   // WIRED (R38.7)
   const linkRow = () => isLinked(g, tab, i)
-    ? item(I18N.m("Unlink tab"), () => { closeMenu(); unlinkTab(g, tab); })             // WIRED: R6.8, unchanged — Obsidian's wording in Obsidian's slot
-    : item(I18N.m("Link with tab..."), pick);
+    ? item(I18N.m("Unlink tab"), () => { closeMenu(); unlinkTab(g, tab); }, undefined, undefined, undefined, "unlink")             // WIRED: R6.8, unchanged — Obsidian's wording in Obsidian's slot
+    : item(I18N.m("Link with tab..."), pick, undefined, undefined, undefined, "link");
+  const fpv = tab.kind ? pvNoteName(tab) : null;
+  const fp = tab.kind ? (fpv ? wsPathOut(fpv) : fileTabPath(tab)) : null;
+  if (fp) {
+    /* ---- #611: a view with a FILE behind it (canvas, drawing, image, audio, PDF, a board backed by a note) gets
+       the same file block as a note tab (stock 1.13.7: one block for every type, RECON.md §2), after its view rows ---- */
+    if (!hdr) {
+      pinRow(); linkRow();
+      sep();
+      item(I18N.m("Move to new window"), null, DIS_WIN, undefined, undefined, "moveToNewWindow");
+    }
+    item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", i); }, undefined, undefined, undefined, "splitRight");
+    item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", i); }, undefined, undefined, undefined, "splitDown");
+    item(I18N.m("Open in new window"), null, DIS_WIN, undefined, undefined, "openNewWindow");
+    sep();
+    // Rename: in the tab header (tabRenStart: note-backed board, canvas, drawing); a viewer tab renames its explorer row
+    fileMenuRows(fmR(fp), fp, "tab", { hdr, rename: () => { closeMenu(); focusGroup(g); tabRenStart(g, tab).then(ok => { if (!ok) exRenStart("file", fp); }); } });
+    place();
+    return;
+  }
   if (tab.kind) {
     /* ---- R38.30: a GRAPH tab gets a DIFFERENT menu, assembled from the view
        type — 11 rows with a second tab in the group, 8 alone. It drops every
@@ -5674,67 +5859,49 @@ function tabMenu(e, g, i, hdr) {
     if (!hdr) {
       pinRow(); linkRow();
       sep();
-      item(I18N.m("Move to new window"), null, DIS_WIN);
+      item(I18N.m("Move to new window"), null, DIS_WIN, undefined, undefined, "moveToNewWindow");
     }
-    item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", i); });
-    item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", i); });
+    item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", i); }, undefined, undefined, undefined, "splitRight");
+    item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", i); }, undefined, undefined, undefined, "splitDown");
     sep();
-    item(I18N.m("Copy screenshot"), null, "Missing subsystem: canvas-to-clipboard — no programmatic clipboard write exists in this tree (ui/editor.js writes only inside real copy events) and the graph view has no canvas-to-PNG step");
-    const pvn = pvNoteName(tab);          // issue-48: a board backed by a note bookmarks that note (STOCK.md S2/S3/S5)
-    const cvp = fileTabPath(tab);         // issue #31 (D3): a canvas bookmarks its path, as stock; #140: so does an image / PDF / audio viewer tab
-    if (pvn) item(bmCache.includes(pvn) ? "Remove bookmark" : "Bookmark...", () => { closeMenu(); toggleBm(pvn); });
-    else if (cvp) item(bmHasPath(cvp) ? "Remove bookmark" : "Bookmark...", () => { closeMenu(); toggleBmPath(cvp); });
+    item(I18N.m("Copy screenshot"), null, "Missing subsystem: canvas-to-clipboard — no programmatic clipboard write exists in this tree (ui/editor.js writes only inside real copy events) and the graph view has no canvas-to-PNG step", undefined, undefined, "copy");
+    // #611: every view with a file behind it took the file block above (fp); what is left has no file to bookmark
     // issue #31 (D1/D2): a graph TAB opens stock's Add bookmark modal ("Untitled Graph"); the ⋮ header keeps its
     // pinned shape (graphhdr REQ-10: global inert row, local no row) — the tab menu carries the verb
-    else if ((tab.kind === "gg" || tab.kind === "lg") && !hdr) item(I18N.m("Bookmark..."), () => { closeMenu(); openBmAdd(null, tab); });
+    if ((tab.kind === "gg" || tab.kind === "lg") && !hdr) item(I18N.m("Bookmark..."), () => { closeMenu(); openBmAdd(null, tab); }, undefined, undefined, undefined, "bookmark");
     else if (!hdr || tab.kind !== "lg")
-      item(I18N.m("Bookmark..."), null, "Not bookmarkable: this view has no file behind it (stock offers no bookmark for it either)");
-    // excal-ux B2: a plain drawing renames like a note's tab: the inline editor in its tab (tabRenStart)
-    if (exTabPath(tab)) item(I18N.m("Rename..."), () => { closeMenu(); focusGroup(g); tabRenStart(g, tab); });
+      item(I18N.m("Bookmark..."), null, "Not bookmarkable: this view has no file behind it (stock offers no bookmark for it either)", undefined, undefined, "bookmark");
     place();
     return;
   }
   // ---- group 2 (5 rows) ----
   if (!hdr) { pinRow(); linkRow(); }
-  item(I18N.m("Backlinks in document"), null, "Missing subsystem: an in-document backlinks section, appended to the BOTTOM OF THE NOTE PANE; ours is a right-sidebar pane (R27), a different surface");
+  item(I18N.m("Backlinks in document"), null, "Missing subsystem: an in-document backlinks section, appended to the BOTTOM OF THE NOTE PANE; ours is a right-sidebar pane (R27), a different surface", undefined, undefined, "backlinksInDocument");
   // #179: both rows are TOGGLES, as stock 1.13.7: the checked Reading view goes back to editing in the
   // sub-mode it left from (tab.src untouched), the checked Source mode goes back to Live Preview.
-  item(I18N.m("Reading view"), () => { closeMenu(); setMode(g, tab.mode === "reading" ? (tab.src ? "source" : "livepreview") : "reading"); }, null, tab.mode === "reading");     // WIRED: setMode (R38.10)
-  item(I18N.m("Source mode"),  () => { closeMenu(); setMode(g, tab.mode === "source" ? "livepreview" : "source"); },  null, tab.mode === "source");      // WIRED: setMode — the ✓ is the R12.4 radio, now a marker element
+  item(I18N.m("Reading view"), () => { closeMenu(); setMode(g, tab.mode === "reading" ? (tab.src ? "source" : "livepreview") : "reading"); }, null, tab.mode === "reading", undefined, "readingView");     // WIRED: setMode (R38.10)
+  item(I18N.m("Source mode"),  () => { closeMenu(); setMode(g, tab.mode === "source" ? "livepreview" : "source"); },  null, tab.mode === "source", undefined, "sourceMode");      // WIRED: setMode — the ✓ is the R12.4 radio, now a marker element
   // ---- group 3 (4 rows) ----
   sep();
-  if (!hdr) item(I18N.m("Move to new window"), null, DIS_WIN);
-  item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", i); });         // WIRED: R6.2 — row 11 now, not row 1 (R38.12)
-  item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", i); });         // WIRED: R6.2 (R38.13)
-  item(I18N.m("Open in new window"), null, DIS_WIN + " — and this row COPIES the tab where the one above MOVES it (measured), so the two stay distinct");
-  // ---- group 4 (6 rows) ----
+  if (!hdr) item(I18N.m("Move to new window"), null, DIS_WIN, undefined, undefined, "moveToNewWindow");
+  item(I18N.m("Split right"), () => { closeMenu(); splitGroup(g, "row", i); }, undefined, undefined, undefined, "splitRight");         // WIRED: R6.2 — row 11 now, not row 1 (R38.12)
+  item(I18N.m("Split down"),  () => { closeMenu(); splitGroup(g, "col", i); }, undefined, undefined, undefined, "splitDown");         // WIRED: R6.2 (R38.13)
+  item(I18N.m("Open in new window"), null, DIS_WIN + " — and this row COPIES the tab where the one above MOVES it (measured), so the two stay distinct", undefined, undefined, "openNewWindow");
+  // ---- groups 4-9: the file block, #611 fileMenuRows (the same block every file tab gets) ----
   sep();
-  item(I18N.m("Rename..."), () => { closeMenu(); focusGroup(g); cmdRename(); });        // WIRED: R24.2/R34 rename + the prompted link update
-  item(I18N.m("Move file to..."), pickFolder);                                          // WIRED: moveNoteTo behind the in-place folder list (R38.16)
-  item(bmCache.includes(tab.name) ? "Remove bookmark" : "Bookmark...",          // WIRED: toggleBm — Obsidian's wording, our flat-list toggle (R38.17/R20.4)
-    () => { closeMenu(); toggleBm(tab.name); });
-  item(I18N.m("Merge entire file with..."), null, "Missing subsystem: file merge — no command concatenates one note into another (a suggester with four modifier behaviours)");
-  item(I18N.m("Add file property"), async () => { closeMenu(); focusGroup(g); if (tab.mode === "reading") await setMode(g, "lp"); if (window.Props) Props.addCommand(g); });   // WIRED: #119 ui/props.js, the Ctrl+; command
-  item(I18N.m("Export to PDF..."), null, "Missing subsystem: a PDF pipeline — no renderer and no page-size/margin model; PDF export is an explicit project non-goal");
-  // ---- group 5 (2 rows) ----
-  sep();
-  item(I18N.m("Find..."),    () => { closeMenu(); fOpen(g); });                         // WIRED: R26 find bar
-  item(I18N.m("Replace..."), () => { closeMenu(); fOpenRep(g); });                      // WIRED: R26 replace row
-  // ---- group 6 (1 row) ----
-  sep();
-  item(I18N.m("Copy path"), null, "Missing subsystems: submenu panels in ctxmenu (the parent menu stays OPEN beside a child panel; ours can only rebuild itself in place) and a programmatic clipboard write (the only clipboard access in the tree is inside real copy/paste events, ui/editor.js)");
-  // ---- group 7 (2 rows) ----
-  sep();
-  if (frOn()) item(I18N.m("Open version history"), () => { closeMenu(); FR.open(tab.name + ".md"); });   // WIRED: goal fh098, the File recovery modal for this note (stock A16 ends there; no Sync modal, RESULT.md DEVIATIONS)
-  item(I18N.m("Open linked view"), null, "Missing subsystem: submenu panels in ctxmenu — four of its five children already have backends here (R7 local graph, backlinks, outgoing, outline), so this is the highest-value row in this list");
-  // ---- group 8 (3 rows) ----
-  sep();
-  item(I18N.m("Open in default app"), null, "Missing subsystem: a file-path opener — open_external takes a URL, not a vault path");
-  item(I18N.m("Show in system explorer"), null, "Missing subsystem: a file-manager handler — no command reveals a path in a file manager");
-  item(I18N.m("Reveal file in navigation"), () => { closeMenu(); bmReveal(tab.name); });  // WIRED: bmReveal — the identical verb bmRowMenu wires, publishes [bmrv:] (R38.28)
-  // ---- group 9 (1 row) ----
-  sep();
-  item(I18N.m("Delete file"), () => { closeMenu(); askDelete(tab.name); }, null, undefined, true);   // .is-warning (stock). WIRED: askDelete — Obsidian's row is the link-COUNTING confirmation, not an unlink (R38.29)
+  fileMenuRows(fmR(wsPathOut(tab.name)), wsPathOut(tab.name), "tab", {
+    hdr,
+    rename: () => { closeMenu(); focusGroup(g); cmdRename(); },                         // WIRED: R24.2/R34 rename + the prompted link update
+    move: pickFolder,                                                                    // WIRED: moveNoteTo behind the in-place folder list (R38.16)
+    typeRows: () => {                                                                    // the note-only rows after Merge (stock)
+      item(I18N.m("Add file property"), async () => { closeMenu(); focusGroup(g); if (tab.mode === "reading") await setMode(g, "lp"); if (window.Props) Props.addCommand(g); }, undefined, undefined, undefined, "addFileProperty");   // WIRED: #119 ui/props.js, the Ctrl+; command
+      item(I18N.m("Export to PDF..."), () => { closeMenu(); if (window.openPdfExport) window.openPdfExport(tab.name); }, undefined, undefined, undefined, "exportPdf");
+    },
+    midRows: () => {
+      item(I18N.m("Find..."),    () => { closeMenu(); fOpen(g); }, undefined, undefined, undefined, "find");                       // WIRED: R26 find bar
+      item(I18N.m("Replace..."), () => { closeMenu(); fOpenRep(g); }, undefined, undefined, undefined, "replace");                    // WIRED: R26 replace row
+    },
+  });
   place();   /* R22: viewport-clamped by MEASURED size */
 }
 async function togglePin(g, tab) {      // R38.7: the flag + the tab-bar glyph; Close stays enabled on a pinned tab (measured)
@@ -5744,8 +5911,8 @@ async function togglePin(g, tab) {      // R38.7: the flag + the tab-bar glyph; 
 }
 
 /* ---------- view modes (R8.8: livepreview / source / reading per tab) ---------- */
-const ICON_BOOK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>';
-const ICON_PEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg>';
+const ICON_BOOK = lucideSvg("book-open");   // the registry glyphs (ui/icons.js, Lucide 1.70.0)
+const ICON_PEN = lucideSvg("pen");
 const MODE_ABBR = { livepreview: "lp", source: "src", reading: "read" };
 const isLp = m => m === "livepreview" || m === "source";  // R12: both render in g.lp
 function caretLC(g) { return Ed.caretLC(g); }   // [line, col] of the caret in the lp view
@@ -5929,13 +6096,13 @@ function mswpWatch(g) {   // after setMode's synchronous work: force the layout,
     const ssa = mswp.ssa;
     const pub = () => {
       mswp.seq++;
-      mswp.tok = " [msi:" + mswp.seq + ":" + c.dir + ":" + c.kind + ":" + R(end - c.t0) + ":" + steps + ":" +
+      mswp.tok = /*#census*/" [msi:" + mswp.seq + ":" + c.dir + ":" + c.kind + ":" + R(end - c.t0) + ":" + steps + ":" +
                  (top == null ? "-" : Math.round(top * 100) / 100) + ":" + R(maxgap) + "]" +
-                 (c.dir[0] === "e" && ssa && ssa !== "-" ? " [ssa:" + ssa + "]" : "");
+                 (c.dir[0] === "e" && ssa && ssa !== "-" ? " [ssa:" + ssa + "]" : "") + /*#/census*/"";
       if (t && t.mode === "reading") {   // fingerprint, outside the measured window
         const h = g.preview.innerHTML; let x = 0x811c9dc5;
         for (let i = 0; i < h.length; i++) { x ^= h.charCodeAt(i); x = Math.imul(x, 0x01000193); }
-        mswp.pvh = " [pvh:" + (x >>> 0).toString(16) + "/" + g.preview.children.length + "]";
+        mswp.pvh = /*#census*/" [pvh:" + (x >>> 0).toString(16) + "/" + g.preview.children.length + "]" + /*#/census*/"";
       } else mswp.pvh = "";
       updateTitle();
     };
@@ -5961,6 +6128,7 @@ function mswpWatch(g) {   // after setMode's synchronous work: force the layout,
   };
   requestAnimationFrame(frame);
 }
+/*#census-fn*/
 function mswTok() {
   return mswp.tok + mswp.pvh +
          (mswMs >= 0 ? " [msw:" + mswMs + "/" + mswMax + "/" + mswR(mswSum / mswN) + "/" + mswN + "]" : "") +
@@ -5975,6 +6143,7 @@ function updateModeBtn(g) {
   // graphhdr REQ-6/7/8: Obsidian renders the mode toggle ONLY for a markdown view — a
   // global graph, a local graph and an empty tab have no editing/reading mode.
   g.modebtn.hidden = !tb || !!tb.kind;
+  g.morebtn.hidden = !tb;                // #614: the empty tab's ⋮ held only the two splits; no split from an empty tab = no row = no button
   // graphhdr REQ-3: Obsidian's three-line tooltip for the CURRENT mode
   g.modebtn.title = m === "reading"
     ? "Current view: reading\nClick to edit\n" + MODNAME + "+Click to open to the right"
@@ -6183,6 +6352,7 @@ function renderTabs(g) {
     const x = document.createElement("span");
     x.className = "x workspace-tab-header-inner-close-button";
     // ux-1: inline svg cross — the ✕ glyph tofu'd under webkit2gtk
+    // BESPOKE glyph (not Lucide): 10-grid tab-close cross, shared with the empty-leaf tab below
     x.innerHTML = '<svg viewBox="0 0 10 10"><path d="M1 1l8 8M9 1l-8 8" ' +
       'stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>';
     x.onclick = e => { e.stopPropagation(); closeTab(g, i, "user-close", "close-glyph"); };
@@ -6204,6 +6374,7 @@ function renderTabs(g) {
     ttl.textContent = I18N.m("New tab");
     const x = document.createElement("span");
     x.className = "x workspace-tab-header-inner-close-button";
+    // BESPOKE glyph (not Lucide): 10-grid tab-close cross (same as renderTabs above)
     x.innerHTML = '<svg viewBox="0 0 10 10"><path d="M1 1l8 8M9 1l-8 8" ' +
       'stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>';
     x.onclick = e => { e.stopPropagation(); closeEmptyLeaf(g, "close-glyph"); };
@@ -6211,6 +6382,7 @@ function renderTabs(g) {
     d.onclick = () => focusGroup(g);
     g.tabsEl.appendChild(d);
   }
+  g.tabsEl.appendChild(newTabBtn(g));            // #641: the "+" right after the last tab
   if (ren) {
     if (exRen === ren && ren.inp.isConnected) {
       const a = ren.inp.selectionStart, b = ren.inp.selectionEnd;
@@ -6221,6 +6393,109 @@ function renderTabs(g) {
   updateModeBtn(g);
   updateTitle();                    // keep [tabs:] census fresh on tab changes
 }
+
+/* #641 (new decoration): the "+" at the end of every pane's tab strip, right after the last tab
+   (the issue's mockups; operator comment "notice the + icon for adding a new note"). It runs the
+   same action as Ctrl+N / the explorer's New note button: cmdNewNote, a new Untitled note in a NEW
+   tab of the focused group. The pane's capture-phase mousedown already focused THIS group, and the
+   focusGroup below makes that explicit for a keyboard press. It is not a .tab (class newtabbtn), so
+   every tab census, the tab index lookups (tabsEl.children[i], i < tabs.length) and the tab drag
+   ignore it; it is rebuilt with the strip on every renderTabs. */
+function newTabBtn(g) {
+  const b = document.createElement("button");
+  b.className = "newtabbtn";
+  b.type = "button";
+  b.title = I18N.m("New note");
+  b.setAttribute("aria-label", b.title);
+  b.innerHTML = lucideSvg("plus");
+  b.ondblclick = e => e.stopPropagation();       // two quick clicks = two notes, never the #142 tab rename
+  b.onclick = e => { e.stopPropagation(); focusGroup(g); cmdNewNote(); };
+  return b;
+}
+
+/* #641 FLAT THEMES: the card is the note surface (--bg-base) and the window is the sidebar surface
+   (--bg-sidebar). A theme that paints both with ONE colour (Solarized: --background-secondary =
+   --background-primary) would hide every card, corner and gap. CSS cannot compare two colours, so this
+   resolves both on a hidden probe under <body> (the element the --os-deco-* variables are computed on)
+   and sets body.os-deco-flat only when no sRGB channel differs by DECO_FLAT_MIN (of 255) or more; style.css
+   then steps the window down toward black. Re-checked once per frame after anything that can repaint the
+   surfaces: the mode / vault theme attributes, the body class, a <style>/<link> added, removed or edited in
+   <head> (themes, snippets, devui reload). Toggling the class to its current state is no mutation, so the
+   observer settles after one extra check. */
+const DECO_FLAT_MIN = 3;
+function decoRgb(s) {   // "rgb(r, g, b[, a])" or "color(srgb r g b[ / a])" -> [r, g, b] in 0..255; null if unreadable or fully transparent
+  const n = (String(s).match(/-?[\d.]+(?:e-?\d+)?/g) || []).map(Number);
+  if (n.length < 3 || n[3] === 0) return null;
+  return /^color\(/.test(s) ? n.slice(0, 3).map(v => v * 255) : n.slice(0, 3);
+}
+let decoProbe = null;
+function decoFlatCheck() {
+  const b = document.body;
+  if (!b) return false;
+  if (!decoProbe || !decoProbe.isConnected) {   // ONE hidden probe for the app's lifetime (display:none still computes)
+    decoProbe = document.createElement("os-deco-probe");   // a custom tag: no theme rule targets it
+    decoProbe.hidden = true;
+    decoProbe.setAttribute("aria-hidden", "true");
+    decoProbe.style.cssText = "color:var(--bg-sidebar);background-color:var(--bg-base)";
+    b.appendChild(decoProbe);
+  }
+  const cs = getComputedStyle(decoProbe), w = decoRgb(cs.color), c = decoRgb(cs.backgroundColor);
+  const flat = !!(w && c) && Math.max(...w.map((v, i) => Math.abs(v - c[i]))) < DECO_FLAT_MIN;
+  b.classList.toggle("os-deco-flat", flat);
+  return flat;
+}
+/* themevars (R2 theme compat, style.css "themevars" next to the #641 strip): #641/#642 paint the tab strip with
+   --os-deco-strip and hide the tab dividers, which silenced a theme's own --tab-container-background /
+   --tab-divider-color. Stock lets them win, so: when a vault theme or snippet sheet DECLARES one of them in a style
+   rule that applies to the strip (the rule's selector matches a .tabbar / .tab or one of its ancestors, html and
+   body included; @media blocks only while they match), body gets the class and style.css paints the theme's value.
+   Only the theme/snippet sheets are read: our palette, the #59 compat derivation and #vault-derivdef (a value
+   DERIVED from --background-secondary-alt, not declared) never count, so an undeclaring theme keeps the #642 look.
+   Runs only while a vault theme paints ([data-vthemecompat]); same watcher as decoFlatCheck. Per sheet the
+   declaring selectors are cached (a new textContent = a new CSSStyleSheet object). */
+// functions, not consts: placeRToggle (line ~440, can run during load) calls decoThemeVarsCheck, so nothing here may sit in a TDZ
+function decoThemeVars() { return [["--tab-container-background", "os-thm-tabbg", ".tabbar"], ["--tab-divider-color", "os-thm-tabdiv", ".tab"]]; }
+function decoDecls(sheet) {
+  const cache = decoDecls.cache || (decoDecls.cache = new WeakMap()), V = decoThemeVars();
+  let d = cache.get(sheet);
+  if (d) return d;
+  d = V.map(() => []);
+  const walk = (rules, media) => {
+    for (const r of rules) {
+      if (r instanceof CSSStyleRule) {
+        V.forEach(([v], i) => { if (r.style.getPropertyValue(v).trim()) d[i].push([r.selectorText, media]); });
+      } else if (r.cssRules) walk(r.cssRules, r instanceof CSSMediaRule ? media.concat(r.media.mediaText) : media);
+    }
+  };
+  try { walk(sheet.cssRules, []); } catch (_) {}
+  cache.set(sheet, d);
+  return d;
+}
+function decoThemeVarsCheck() {
+  const b = document.body;
+  if (!b) return;
+  const on = document.documentElement.hasAttribute("data-vthemecompat");
+  const sheets = on ? [...document.querySelectorAll("style#vault-theme, style[data-snip]")].map(e => e.sheet).filter(Boolean) : [];
+  decoThemeVars().forEach(([, cls, sel], i) => {
+    const els = [document.documentElement, b, ...[...document.querySelectorAll(sel)].slice(0, 64)];
+    const hit = sheets.some(sh => decoDecls(sh)[i].some(([s, media]) => {
+      if (!media.every(m => matchMedia(m).matches)) return false;
+      try { return els.some(e => e.closest(s)); } catch (_) { return false; }
+    }));
+    b.classList.toggle(cls, hit);
+  });
+}
+function decoFlatWatch() {
+  let raf = 0;
+  const kick = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; decoFlatCheck(); decoThemeVarsCheck(); }); };
+  const mo = new MutationObserver(kick);
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-vtheme", "class", "style"] });
+  mo.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+  mo.observe(document.head, { childList: true, subtree: true, characterData: true, attributes: true });
+  decoFlatCheck();
+  decoThemeVarsCheck();
+}
+if (document.body) decoFlatWatch(); else document.addEventListener("DOMContentLoaded", decoFlatWatch);
 
 /* issue #142 (operator 2026-11-16) — DOUBLE CLICK A TAB = INLINE RENAME IN THE TAB. A single click only
    activates (switchTab). The editor is the explorer row editor of #101/#105 (exRenStart, hosted in the tab's
@@ -6795,6 +7070,7 @@ let delPending = null;
 function say(msg, src) {                     // R34.12/R34.13: a refusal is VISIBLE
   const b = $("notice");
   b.textContent = msg;
+  b.classList.remove("ostpl-n");               // goal tpl-parity: only a Templater notice sits top right (templates.js terr)
   b.hidden = !msg;
   noticeTxt = msg || "";
   noticeSrc = msg ? (src || "") : "";
@@ -6909,6 +7185,7 @@ $("ulbox").addEventListener("mousedown", e => { if (e.target === $("ulbox")) e.p
    The focus index is the DEFAULT-button assertion (R34.6/R34.7) in a form that
    cannot be faked by a screenshot's antialiasing, and [ulx:] is what a
    focus-ring colour-delta probe reads its coordinates from. */
+/*#census-fn*/
 function ulTok() {
   const b = [$("ul-always"), $("ul-once"), $("ul-no")];
   const f = b.indexOf(document.activeElement);
@@ -6992,6 +7269,7 @@ async function delAnswer(kind) {
    the user's answer was "delete", and honouring a 400 ms-old keystroke over it
    is the same data-loss shape in reverse. */
 async function afterDelete(nm) {
+  hfMove(nm, null);                     // fold-heading: a deleted note leaves no fold record
   for (const g of groups()) {
     for (let i = g.tabs.length - 1; i >= 0; i--) {
       const t = g.tabs[i];
@@ -7033,6 +7311,7 @@ $("delbox").addEventListener("mousedown", e => { if (e.target === $("delbox")) e
    The phase asserts the DIALOG, not just the end state: without a token, a
    Cancel test cannot tell "the dialog came up and was dismissed" from "Delete
    did nothing at all", and those are the two things a confirmation is between. */
+/*#census-fn*/
 function delTok() {
   const b = [$("del-no"), $("del-yes")];
   const f = b.indexOf(document.activeElement);
@@ -7145,6 +7424,7 @@ async function loadActive(g) {
     Ed.setText(g, n ? await inv("read_note", { name: n }) : "", true);   // R17: load the MODEL (fresh parse, one LP build)
     if (n && FR) FR.opened(n);    // goal fh098 / stock A6: opening a note in an editor takes its baseline snapshot
     v.name = n;
+    if (n) Ed.hfRestore(v);          // fold-heading (R7): the note's folded headings, from the app-local record
     if (t) { t.base = g.editor.value; t.stale = false; v.loaded = true; }  // R11: disk base
     if (m === "reading") { if (other) g.preview.scrollTop = 0; await preview(g); if (other) g.preview.scrollTop = 0; }
     else if (other && !isLp(m)) g.editor.scrollTop = 0;
@@ -7194,6 +7474,11 @@ function showEmptyLeaf(g) {
     g.emptyEl.append(box);
     g.content.append(g.emptyEl);
   }
+  /* goal bases-p2 BASES-UI-54 ("New base" in the empty tab) is a stock 1.15.0 addition. The T2 spec is stock 1.13.7,
+     whose empty "New tab" leaf shows exactly Create new note | Go to file | Close WITH Bases on (black box: goal notabs
+     png/stock-1137-2, ribbon ends in "Create new base"; phases notabs + excalux K3). Since #682 turned Bases on by
+     default, the extra action showed on every fresh vault, so it is not built: New base stays in the palette, ribbon,
+     folder menu and editor Insert menu, as in stock 1.13.7. */
   g.emptyEl.hidden = false;
 }
 /* #242: closing the empty leaf (its close glyph, Ctrl+W, the empty state's Close). Stock leaves the
@@ -7250,6 +7535,11 @@ function twOpen(fn) {
 }
 async function switchTab(g, i) {
   if (i === g.active) return;
+  // #699: the keyboard was in this pane's editor -> it stays in the editor of the tab brought forward. The old
+  // view goes display:none (attachView), which drops the focus to <body>: arrow keys after Ctrl+1 did nothing.
+  // Stock 1.13.7 black-box (harness recon ctrlenterstock, S5/S6): after Ctrl+1 the editor has focus and
+  // Down/End/Left move its caret. Focus elsewhere (explorer, a prompt) is left alone.
+  const kb = !!(g.lp && document.activeElement && g.lp.contains(document.activeElement));
   twHold++;
   try {
     await act("tab_switch", { kind: g.tabs[i].kind || "note", tabs: g.tabs.length }, async () => {
@@ -7258,6 +7548,8 @@ async function switchTab(g, i) {
       if (EXCAL && typeof EXCAL.flush === "function") { try { await EXCAL.flush(); } catch (e) { console.error("[excalidraw] flush on tab switch:", e); } }
       g.active = i;
       await loadActive(g);
+      const t = g.tabs[g.active], cm = Ed.cm(g);
+      if (kb && cm && t && !t.kind && t.mode !== "reading" && g === fg() && !typingElsewhere(g) && !cm.hasFocus) cm.focus();
     });
   } finally {
     // act() queued its paint end (rAF -> setTimeout) before returning: this rAF + timeout run after it
@@ -7458,8 +7750,11 @@ function navBtnSync() {
   for (const h of groups()) {
     if (!h.navback) continue;
     const s = navState(h);
-    h.navback.disabled = !s.b;
-    h.navfwd.disabled = !s.f;
+    // #474: write only on a change. Assigning .disabled = true to a button that is
+    // already disabled re-sets the attribute (a DOM mutation + style invalidation),
+    // and this runs on every census, i.e. ~40 ms after every typed key.
+    if (h.navback.disabled !== !s.b) h.navback.disabled = !s.b;
+    if (h.navfwd.disabled !== !s.f) h.navfwd.disabled = !s.f;
   }
 }
 /* R4X.5 (navbtn): right-click on a nav button drops that stack as a menu
@@ -7499,10 +7794,7 @@ function navHistMenu(e, g, dir, btn) {
     String(tab.name).split("/").pop().replace(/[|\]:]/g, "");
   for (const i of idx) {
     const d = document.createElement("div");
-    const s = document.createElement("span");
-    s.className = "mi";                           // file icon per row (recon §4, 18-menu-crop.png)
-    s.innerHTML = BM_ICON_FILE;
-    d.appendChild(s);
+    d.appendChild(menuIconEl("file"));               // file icon per row (recon §4, 18-menu-crop.png), drawn by the ONE shared wrapper
     d.appendChild(document.createTextNode(String(tab.hist[i].n).split("/").pop()));
     d.onmousedown = ev => ev.stopPropagation();
     d.onclick = () => { closeMenu(); histGo(i - tab.hpos, h); };   // delta read at CLICK time
@@ -7526,6 +7818,7 @@ async function histGo(d, from) {
   const sp = otel.begin("history_nav", { dir: d < 0 ? "back" : "forward", pos: p, len: tab.hist.length });
   await flushSave(g);
   tab.hist[tab.hpos].s = scrollOf(g);
+  tab.hist[tab.hpos].k = caretOf(g);   // navcaret: the entry we leave keeps its caret too
   tab.hpos = p;
   tab.name = tab.hist[p].n;
   // ggclick Q2: a graph entry turns the leaf back into a FRESH global graph (stock re-simulates,
@@ -7538,6 +7831,10 @@ async function histGo(d, from) {
   const lgh = groups().find(h => { const t = h.active >= 0 ? h.tabs[h.active] : null; return t && t.kind === "lg" && t.linkId === g.id && t.center !== tab.name; });
   if (lgh) { otel.cancel(lgh.settleSp); lgh.settleSp = otel.begin("graph_settle", { from: "history", nodes: 0 }); }
   await loadActive(g);
+  // navcaret: back on the entry's caret (no scroll: the view lands on the entry's own snapshot below);
+  // focused on the same terms as loadActive's fresh-open home
+  const k = !tab.kind && isLp(tab.mode) && Ed.cm(g) && tab.hist[p].k;
+  if (k) Ed.place(g, k[0], k[1], g === fg() && !typingElsewhere(g));
   const s = !tab.kind && tab.hist[p].s;
   if (s) {
     const cm = isLp(tab.mode) ? Ed.cm(g) : null, o = typeof s === "object";
@@ -7623,6 +7920,7 @@ function tabGone(cause, t, opts) {
   } catch (_) {}
   return dirty;
 }
+/*#census-fn*/
 function tgTok() {
   return " [tgn:" + tgSeq + "]" + (tgHist.length ? " [tg:" + tgHist.join("|") + "]" : "");
 }
@@ -7637,6 +7935,7 @@ function tgTok() {
    phase clicks what it measured. A cross whose centre has been clipped out of
    its own tab (R22: overflow:hidden at narrow widths) is reported as `!x,y` —
    an unclickable close button is itself a finding, not a missing measurement. */
+/*#census-fn*/
 function tcxTok() {
   const panes = [];
   for (const g of groups()) {
@@ -7655,6 +7954,7 @@ function tcxTok() {
 }
 /* #242: the empty "New tab" leaf, measured — [etab:<header title>] + [esa:<act>@cx,cy|...] (the painted
    centres of its empty-state actions, in DOM order), so a driver asserts and clicks what is on screen. */
+/*#census-fn*/
 function esaTok() {
   const g = fg();
   if (!emptyLeaf(g)) return "";
@@ -7734,6 +8034,26 @@ let lsVid = null, lsOn = false, lsDirty = false, lsTimer = 0, lsLast = new Map()
 let lsBmPend = null, lsBmReady = false;
 const lsKeyFe = () => lsVid + "-file-explorer-unfold";
 const lsKeyBm = () => lsVid + "-bookmarks-folds";
+/* fold-heading (DESIGN D4, RECON R7): the folded heading LINES per note, app-local (never the vault),
+   same write-behind + vault id as the tree folds. hfold: vault path -> ascending line numbers. */
+let hfold = new Map();
+const lsKeyHf = () => lsVid + "-fold-heading";
+const hfGet = path => hfold.get(path) || [];
+function hfPut(path, lines) {
+  const a = [...new Set(lines)].filter(x => Number.isInteger(x) && x >= 0).sort((x, y) => x - y);
+  const was = JSON.stringify(hfGet(path));
+  hfold.delete(path);                  // re-insert = most recent last (Ed.HF_MAX keeps the newest)
+  if (a.length) hfold.set(path, a);
+  if (JSON.stringify(a) !== was) lsTouch();
+}
+Ed.hfIO = { get: p => hfGet(p), put: (p, a) => hfPut(p, a) };   // the editor's fold plugin reads/writes through these
+function hfMove(from, to) {           // rename/move: the record follows the note; delete: to = null
+  const a = hfold.get(from);
+  if (!a) return;
+  hfold.delete(from);
+  if (to) hfold.set(to, a);
+  lsTouch();
+}
 // stock's record order: path components compared case-insensitively (its A11 expand-all
 // record ["a","a/b","a/b/c","Projects","x","Zettel"]), parent before child
 function lsPathCmp(a, b) {
@@ -7764,6 +8084,7 @@ const lsBmRec = () => [...new Set(bmGroupIds().filter(g => g.id && bmFolds.has(g
    DOM (.trow.folder.open / .bmrow.bmgrp.bmfold), not off the Sets: per item, so a gate
    asserts each fold by name. Folders in stock's record order, groups in tree order;
    "[]|;" stripped so a folder name cannot forge a token. */
+/*#census-fn*/
 function tfoldTok() {
   const cl = s => String(s).replace(/[[\]|;]/g, "");
   const fe = [...document.querySelectorAll("#tree .trow.folder.open")].map(r => r.dataset.folder).filter(Boolean).sort(lsPathCmp);
@@ -7789,6 +8110,7 @@ async function lsFlush() {
   if (!lsVid) return;
   const recs = [[lsKeyFe(), lsFeRec()]];
   if (lsBmReady) recs.push([lsKeyBm(), lsBmRec()]);
+  recs.push([lsKeyHf(), Ed.hfRec(hfold)]);
   for (const [k, v] of recs) {
     const s = JSON.stringify(v);
     if (lsLast.get(k) === s) continue;
@@ -7802,6 +8124,7 @@ async function lsFlush() {
 async function lsLoad() {
   clearTimeout(lsTimer); lsTimer = 0; lsLast = new Map();
   unfold = new Set();
+  hfold = new Map();
   lsBmPend = null; lsBmReady = false;
   lsOn = false; lsDirty = false;
   try { lsVid = await inv("vault_id", { mint: false }); lsOn = true; } catch (e) { lsVid = null; }
@@ -7816,6 +8139,9 @@ async function lsLoad() {
     lsBmPend = new Set(bm.filter(x => typeof x === "string" && x));
     lsLast.set(lsKeyBm(), JSON.stringify(bm));
   }
+  const hf = await inv("ls_get", { key: lsKeyHf() }).catch(() => null);
+  hfold = Ed.hfClean(hf);              // any JSON in -> only string paths with int line lists
+  if (hf) lsLast.set(lsKeyHf(), JSON.stringify(Ed.hfRec(hfold)));
 }
 
 function buildTree(folders, notes, canvases, others) {
@@ -7848,12 +8174,9 @@ function buildTree(folders, notes, canvases, others) {
    spans (.tg) instead of padding math. Row height fixed 31px in CSS — the
    full smoke suite clicks tree rows at pitch 31 (sub=82), do not change it. */
 const TREE_CHEV =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"' +
-  ' stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+  lucideSvg("chevron-right", 2.5);
 const TREE_FOLDER =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
-  ' stroke-linecap="round" stroke-linejoin="round">' +
-  '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  lucideSvg("folder");
 const treeGuides = d => '<span class="tg"></span>'.repeat(d);
 /* #106: a big vault builds tens of thousands of rows at boot, and parsing the same innerHTML string
    once per row was most of that build. Each row shape is parsed ONCE per (kind, depth) and the row is
@@ -7873,6 +8196,101 @@ function treeRowOf(kind, depth, html) {
    then puts each box's children in order with one insert per new / moved element and one remove per
    gone one, so a single-file change is O(changed) DOM work instead of rebuilding all rows.
    [tbuild:<rows created>/<rows listed>] (census) = the last tree change. */
+/* #626 EXPLORER SORT (recon/explorer-sort/SPEC.md). feSortRaw = the file-explorer leaf's `sortOrder` exactly as
+   read from / written to .obsidian/workspace.json (where the reference app keeps it; app.json is untouched). An
+   unknown value is kept as read until the user picks an order (the reference app does the same): it sorts as
+   File name (A to Z) and the menu checks nothing. feTimes: vault path -> [modified ms, created ms], loaded in ONE
+   explorer_times call while a time order is on (never for the name orders). */
+let feSortRaw = ExplorerSort.DEFAULT, feSort = ExplorerSort.DEFAULT;
+let feTimes = new Map(), feTimesOk = false, feTimer = 0, feSortMs = -1, feTimesGen = 0;
+const feLang = () => (window.I18N && I18N.lang && I18N.lang()) || undefined;
+function feSortSet(v, fromFile) {
+  feSortRaw = typeof v === "string" ? v : ExplorerSort.DEFAULT;
+  feSort = ExplorerSort.effective(feSortRaw);
+  if (!fromFile) wsTouch();                         // the pick is persisted with the layout (the throttled writer)
+}
+async function feLoadTimes() {
+  let rows = [], ok = true;   // a failed call leaves feTimesOk false, so the next tree refresh retries it (#629 review)
+  try { rows = await inv("explorer_times"); } catch (_) { rows = []; ok = false; }
+  feTimes = new Map();
+  for (const r of Array.isArray(rows) ? rows : []) if (Array.isArray(r) && typeof r[0] === "string") feTimes.set(r[0], [+r[1] || 0, +r[2] || 0]);
+  feTimesOk = ok; feTimesGen++;
+}
+// re-order the tree now (a pick, a changed time): the same reconcile as any tree change, only moved rows touch the DOM
+async function feResort() {
+  const t0 = performance.now();
+  if (ExplorerSort.timeBased(feSort)) await feLoadTimes();
+  treeSig = "";
+  await refreshTree();
+  feSortMs = Math.round(performance.now() - t0);
+  updateTitle();
+}
+// a file was written / created / changed on disk: under a time order its row moves (debounced, one times call)
+function feTouch() {
+  if (!ExplorerSort.timeBased(feSort)) { feTimesOk = false; return; }
+  clearTimeout(feTimer);
+  feTimer = setTimeout(() => { feResort(); }, 120);
+}
+function feSortMenu(e) {
+  if (e) e.preventDefault();
+  const btn = $("fesortbtn");
+  if (menuEl && menuEl.dataset.fesort) { closeMenu(); return; }   // a second click on the button closes it
+  closeMenu();
+  const B = OMenu.shell(), m = B.el;
+  m.dataset.fesort = "1";
+  const on = ExplorerSort.checked(feSortRaw);
+  const L = {   // literal call sites: the i18n test checks each menu-<slug> against its English
+    alphabetical: I18N.m("File name (A to Z)"), alphabeticalReverse: I18N.m("File name (Z to A)"),
+    byModifiedTime: I18N.m("Modified time (new to old)"), byModifiedTimeReverse: I18N.m("Modified time (old to new)"),
+    byCreatedTime: I18N.m("Created time (new to old)"), byCreatedTimeReverse: I18N.m("Created time (old to new)"),
+  };
+  for (const row of ExplorerSort.MENU) {
+    if (!row) { B.sep(); continue; }
+    const v = row[0];
+    B.item({ title: L[v], chk: on === v, fn: () => { closeMenu(); feSortSet(v); feResort(); } });
+  }
+  const r = btn.getBoundingClientRect();
+  placeMenu(m, Math.round(r.left), Math.round(r.bottom + 4));
+}
+// census [fesort:<stored value>/<effective>/<ms of the last re-sort>]
+/*#census*/const feSortTok = () => " [fesort:" + String(feSortRaw).replace(/[\]\s]/g, "_").slice(0, 40) + "/" + feSort + "/" + feSortMs + "]" + feRowsTok() + cabTok("fesortbtn", "fesb") + feMenuTok();
+/*#/census*//* census [fesm:<x>,<y>,<checked 0|1>,<selected 0|1>;...] = the open sort menu's rows (centres, in menu order, separators
+   not listed) so gate phase explorer-sort clicks / checks them like a user; absent while the menu is closed */
+/*#census-fn*/
+function feMenuTok() {
+  if (!menuEl || !menuEl.dataset.fesort || !menuEl.isConnected) return "";
+  const rows = [...menuEl.querySelectorAll(".menu-item")].map(d => {
+    const r = d.getBoundingClientRect();
+    return Math.round(r.left + r.width / 2) + "," + Math.round(r.top + r.height / 2) + "," + (d.classList.contains("mod-checked") ? 1 : 0) + "," + (d.classList.contains("selected") ? 1 : 0);
+  });
+  return " [fesm:" + rows.join(";") + "]";
+}
+/* census [ferows:<entries>,<fnv1a-32 hex>] = the WHOLE tree in explorer order (every folder as if expanded, depth
+   first, folders first; one NFC vault path per entry, joined by "\n", hashed over its UTF-8 bytes) — the same
+   renderNode ordering calls, so gate phase explorer-sort compares it with the reference dump without reading
+   rows off the screen. Cached per tree signature: a census tick never re-sorts. */
+let feTreeModel = null, feRowsSig = "", feRowsVal = "";
+/*#census-fn*/
+function feRowsTok() {
+  if (!feTreeModel) return "";
+  if (feRowsSig !== treeSig + "\0" + feTimesGen) {
+    const out = [], lang = feLang();
+    (function walk(n, pre) {
+      for (const d of ExplorerSort.sortFolders([...n.dirs.keys()], lang)) { const p = pre ? pre + "/" + d : d; out.push(p); walk(n.dirs.get(d), p); }
+      const files = ExplorerSort.sortFiles(feSort, [...n.notes.map(x => x + ".md"), ...(n.canvases || []), ...(n.others || [])].map(path => {
+        const t = feTimes.get(path), base = path.split("/").pop(), dot = base.lastIndexOf(".");
+        return { path, name: dot > 0 ? base.slice(0, dot) : base, file: base, mtime: t ? t[0] : 0, ctime: t ? t[1] : 0 };
+      }), lang);
+      for (const f of files) out.push(f.path);
+    })(feTreeModel, "");
+    const b = new TextEncoder().encode(ExplorerSort.nfc(out.join("\n")));
+    let h = 0x811c9dc5;
+    for (let i = 0; i < b.length; i++) { h ^= b[i]; h = Math.imul(h, 16777619) >>> 0; }
+    feRowsSig = treeSig + "\0" + feTimesGen; feRowsVal = " [ferows:" + out.length + "," + h.toString(16).padStart(8, "0") + "]";
+  }
+  return feRowsVal;
+}
+
 let treeKeep = new Map(), treeMade = 0, treeLast = "";
 function treeReconcile(box, want) {
   const keep = new Set(want);
@@ -7891,7 +8309,7 @@ function treeReconcile(box, want) {
    kept with row null (treeKeep), so [tbuild:] counts entries made / listed exactly as before. */
 function renderNode(node, prefix, depth, out, old, keep, built = true) {
   const want = [];
-  for (const d of [...node.dirs.keys()].sort()) {
+  for (const d of ExplorerSort.sortFolders([...node.dirs.keys()], feLang())) {   // #626: folders first, A to Z in every order
     const full = prefix ? prefix + "/" + d : d;
     const open = unfold.has(full);             // treefold: stock default = collapsed
     const had = old.get("f:" + full);
@@ -7919,7 +8337,8 @@ function renderNode(node, prefix, depth, out, old, keep, built = true) {
     row.oncontextmenu = e => folderMenu(e, full);   // goal canvas-core: New canvas in this folder
     row.addEventListener("mousedown", e => treeDragStart(e, full, true));   // cv-drop CV-100: a folder row drags onto a board (plugin drop only, never a move)
     const kids = document.createElement("div");
-    kids.className = "tkids" + (open ? "" : " collapsed");
+    kids.className = "tkids tree-children" + (open ? "" : " collapsed");
+    kids.style.setProperty("--tree-depth", depth);   // #642 7908333150: the fold guide sits under this folder's chevron (style.css .tree-children)
     kids._built = open;                         // perf/file-tree: file rows on the first expand (treeBuildKids)
     row._n = node.dirs.get(d);                  // pf-tree: the folder's CURRENT node (a kept row is re-pointed)
     // #579: a folder row is a selection row too: Shift = the range (folders + files), Ctrl/Cmd = add / drop this folder
@@ -7949,9 +8368,14 @@ function renderNode(node, prefix, depth, out, old, keep, built = true) {
     treeReconcile(out, want);
     return;
   }
-  const files = [...node.notes.map(n => [n, 0]), ...(node.canvases || []).map(p => [p, 1]), ...(node.others || []).map(p => [p, 2])]
-    .map(([n, c]) => [n, c, c === 1 ? n.replace(/\.canvas$/i, "") : c === 2 ? n.replace(/\.[^./]+$/, "") : n])
-    .sort((a, b) => a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : a[1] - b[1]);
+  /* #626: the rows follow the explorer's sort order (ui/explorer-sort.js): the compared name is the one the row
+     shows (no extension), a tie goes by the file name WITH its extension, times come from explorer_times */
+  const files = ExplorerSort.sortFiles(feSort, [...node.notes.map(n => [n, 0]), ...(node.canvases || []).map(p => [p, 1]), ...(node.others || []).map(p => [p, 2])]
+    .map(([n, c]) => {
+      const path = c === 0 ? n + ".md" : n, t = feTimes.get(path);
+      return { ref: [n, c], name: (c === 1 ? n.replace(/\.canvas$/i, "") : c === 2 ? n.replace(/\.[^./]+$/, "") : n).split("/").pop(),
+               file: path.split("/").pop(), mtime: t ? t[0] : 0, ctime: t ? t[1] : 0 };
+    }), feLang()).map(e => e.ref);
   for (const [nm, isCanvas] of files) {
     const k = "ncf"[isCanvas] + ":" + nm, had = old.get(k);
     if (had && had.row) {
@@ -7968,13 +8392,14 @@ function renderNode(node, prefix, depth, out, old, keep, built = true) {
       continue;
     }
     const row = treeRowOf("n", depth, treeGuides(depth) + '<span class="tc"></span>' +
+      '<span class="tfi"></span>' +
       '<span class="tn"></span>');
     row.className = "trow note";                // .active: treeHighlight()
     row.querySelector(".tn").textContent = nm.split("/").pop();
     row.dataset.note = nm;
     row.onclick = e => { if (treeClickEaten()) return; if (e.shiftKey && !e.ctrlKey && !e.metaKey) return treeRange(row); treeSelClear(); treeAnchor = wsPathOut(nm); rowOpen(nm, e); };     // opentab REQ-1/3/5/7: replace in place; ctrl = new tab; cv-journeys: shift = range select
     row.onauxclick = e => { if (e.button === 1) { e.preventDefault(); rowOpen(nm, e); } };   // opentab REQ-6: middle = new tab
-    row.oncontextmenu = e => noteMenu(e, nm);   // R9.4: bookmark toggle
+    row.oncontextmenu = e => fileMenu(e, wsPathOut(nm));   // #611: the one file menu (R9.4: bookmark toggle)
     row.addEventListener("mousedown", e => treeDragStart(e, nm));   // R24.6: drag onto a folder row = move
     treeRows.set(nm, row);
     keep.set(k, { row });
@@ -8010,15 +8435,15 @@ function treeBuildPath(p) {
 function fileRow(p, depth) {
   const row = document.createElement("div");
   row.className = "trow file";
-  row.innerHTML = treeGuides(depth) + '<span class="tc"></span><span class="tn"></span><span class="ttag"></span>';
+  row.innerHTML = treeGuides(depth) + '<span class="tc"></span><span class="tfi"></span><span class="tn"></span><span class="ttag"></span>';
   const base = p.split("/").pop(), d = base.lastIndexOf(".");
   row.querySelector(".tn").textContent = d > 0 ? base.slice(0, d) : base;   // names never hit innerHTML
   row.querySelector(".ttag").textContent = d > 0 ? base.slice(d + 1).toUpperCase() : "";
   row.dataset.file = p;
   row.addEventListener("mousedown", e => treeDragStart(e, p, "file"));
-  row.oncontextmenu = e => otherFileMenu(e, p);   // goal fh098 FR-ENTRY-05: the file menu (#485: + Move file to..., Rename...)
-  row.onclick = e => { if (treeClickEaten()) return; if (e.shiftKey && !e.ctrlKey && !e.metaKey) return treeRange(row); treeSelClear(); treeAnchor = p; treeFileFocus = null; if (Ed.isPdf(p)) openPdf(p, e); else if (Ed.isImg(p)) openImage(p, e); else if (Ed.isAudio(p)) openAudio(p, e); else if (/\.excalidraw$/i.test(p) && excalOn()) openExcal(p, e); else treeFileFocus = { p, on: cvActName() || cur() }; };   // shift = range select; issue #44: a PDF opens in the PDF view (ctrl = new tab); issue #102: an image opens in the image view; issue #140: a recording opens in the audio view; other types open no view (#485: the palette move takes that file)
-  const fvOpen = Ed.isPdf(p) ? openPdf : Ed.isImg(p) ? openImage : Ed.isAudio(p) ? openAudio : /\.excalidraw$/i.test(p) && excalOn() ? openExcal : null;
+  row.oncontextmenu = e => fileMenu(e, p);   // #611: the one file menu (goal fh098 FR-ENTRY-05)
+  row.onclick = e => { if (treeClickEaten()) return; if (e.shiftKey && !e.ctrlKey && !e.metaKey) return treeRange(row); treeSelClear(); treeAnchor = p; treeFileFocus = null; if (Ed.isPdf(p)) openPdf(p, e); else if (Ed.isImg(p)) openImage(p, e); else if (Ed.isAudio(p)) openAudio(p, e); else if (/\.excalidraw$/i.test(p) && excalOn()) openExcal(p, e); else if (bsOpens(p)) openBase(p, e); else treeFileFocus = { p, on: cvActName() || cur() }; };   // shift = range select; issue #44: a PDF opens in the PDF view (ctrl = new tab); issue #102: an image opens in the image view; issue #140: a recording opens in the audio view; other types open no view (#485: the palette move takes that file)
+  const fvOpen = Ed.isPdf(p) ? openPdf : Ed.isImg(p) ? openImage : Ed.isAudio(p) ? openAudio : /\.excalidraw$/i.test(p) && excalOn() ? openExcal : bsOpens(p) ? openBase : null;
   if (fvOpen) row.onauxclick = e => { if (e.button === 1) { e.preventDefault(); fvOpen(p, e); } };   // middle = new tab
   return row;
 }
@@ -8026,7 +8451,7 @@ function fileRow(p, depth) {
 function canvasRow(p, depth) {
   const row = document.createElement("div");
   row.className = "trow cvfile";   // NOT "canvas": that is the board element's class (plugins.css .canvas = absolute)
-  row.innerHTML = treeGuides(depth) + '<span class="tc"></span><span class="tn"></span><span class="ttag">CANVAS</span>';
+  row.innerHTML = treeGuides(depth) + '<span class="tc"></span><span class="tfi"></span><span class="tn"></span><span class="ttag">CANVAS</span>';
   row.querySelector(".tn").textContent = p.split("/").pop().replace(/\.canvas$/i, "");   // names never hit innerHTML
   row.dataset.canvas = p;
   /* #169: a PLAIN click opens the board in the ACTIVE tab (stock 1.13.7: cfA*,cfB -> canvas:cfBoard,cfB; a 2nd click adds
@@ -8034,7 +8459,7 @@ function canvasRow(p, depth) {
      board row is a range anchor, never a shift target. */
   row.onclick = e => { if (treeClickEaten()) return; treeSelClear(); treeAnchor = p; openCanvas(p, e && (e.ctrlKey || e.metaKey) ? "tab" : "here"); };
   row.onauxclick = e => { if (e.button === 1) { e.preventDefault(); openCanvas(p); } };
-  row.oncontextmenu = e => canvasFileMenu(e, p);
+  row.oncontextmenu = e => fileMenu(e, p);   // #611: the one file menu
   row.addEventListener("mousedown", e => treeDragStart(e, p));   // CVR-A-090: drag onto a folder row = move (cvMoveTo)
   return row;
 }
@@ -8049,6 +8474,7 @@ function canvasRow(p, depth) {
    the notice and, on Return, the editor stays open with nothing moved. A "/" is refused, never a move.
    [exren:<vault path>|sel=<selected text>] is published while the editor is open. */
 // (exRen is declared near the top of the file: renderTabs reads it, issue #142)
+/*#census-fn*/
 function exRenTok() {
   if (!exRen || !exRen.inp.isConnected) return "";
   const i = exRen.inp, sel = i.value.slice(i.selectionStart || 0, i.selectionEnd || 0);
@@ -8060,6 +8486,7 @@ function exRenTok() {
 /* issue #239 census [pvhdr:<i>:<title>@x,y|...] — per pane (document order) whose active plugin view shows a
    header title (views.js FileView): its painted text and client centre, so a driver clicks what it measured.
    Absent when no pane shows one. */
+/*#census-fn*/
 function pvHdrTok() {
   const out = [];
   let i = 0;
@@ -8796,10 +9223,14 @@ async function refreshTree() {
   // opens, as .canvas with Canvas off); a row opens the core view (fileRow)
   exTreeOn = excalOn();
   const excalP = exTreeOn ? inv("excal_io", { op: "list" }).catch(() => []) : Promise.resolve([]);
+  // goal bases-p2 BASES-UI-5: .base files are listed (BASE tag) while the Bases core plugin is on
+  bsTreeOn = basesOn();
+  const basesP = bsTreeOn ? inv("bases_list").catch(() => []) : Promise.resolve([]);
   const [folders, notes, imgs] =
     await Promise.all([inv("list_folders"), inv("list_notes"), inv("list_images")]);
   notesCache = notes;
   if (CAL) CAL.touched(null);                           // goal cal-core: the note list changed (create / delete / rename)
+  basesTouched();                                       // goal bases-p2: in-app create / delete / rename / move -> open bases re-query
   const media = await mediaP;
   mediaCache = Array.isArray(media) ? media : [];       // #116: audio embeds resolve against this (set with imgsCache: same memo key)
   imgsCache = imgs;                                     // R29: LP resolves image embeds against this
@@ -8811,9 +9242,11 @@ async function refreshTree() {
   if (CANVAS && CANVAS.isRegistered()) { try { canvases = await inv("canvas_io", { op: "list", path: "" }); } catch (_) { canvases = []; } }
   // goal cv-journeys: images + PDFs (list_images) and audio / video (canvas_io media) are listed too, as stock does
   const excals = await excalP;
-  const others = [...new Set([...(imgs || []), ...(media || []), ...(await extraP), ...(Array.isArray(excals) ? excals : [])])];
+  const bss = await basesP;
+  const others = [...new Set([...(imgs || []), ...(media || []), ...(await extraP), ...(Array.isArray(excals) ? excals : []), ...(Array.isArray(bss) ? bss : [])])];
   treeOthers = others;
-  const sig = folders.join("\n") + "\0" + notes.join("\n") + "\0" + canvases.join("\n") + "\0" + others.join("\n");
+  if (ExplorerSort.timeBased(feSort) && !feTimesOk) await feLoadTimes();   // #626: a time order needs the times before the rows
+  const sig = folders.join("\n") + "\0" + notes.join("\n") + "\0" + canvases.join("\n") + "\0" + others.join("\n") + "\0" + feSort + "\0" + (feLang() || "");   // #626: the name collation follows the UI language
   if (sig === treeSig && tree.childElementCount) { treeHighlight(); return; }
   if (PLGVS && others.join("\n") !== treeSig.split("\0")[3]) await PLGVS();   // a new image (a paste, a drop) is a TFile before its card paints
   treeSig = sig; treeRows = new Map(); treeSelClear();
@@ -8821,7 +9254,8 @@ async function refreshTree() {
   treeActive = null;
   const old = tree.childElementCount ? treeKeep : new Map();   // pf-tree: keep the rows still listed (see treeReconcile)
   treeKeep = new Map(); treeMade = 0;
-  renderNode(buildTree(folders, notes, canvases, others), "", 0, tree, old, treeKeep);
+  feTreeModel = buildTree(folders, notes, canvases, others);   // #626: [ferows:] walks the same model
+  renderNode(feTreeModel, "", 0, tree, old, treeKeep);
   treeLast = treeMade + "/" + treeKeep.size;
   treeHighlight();
   updateTitle();
@@ -8871,7 +9305,7 @@ async function noteLinkOpen(e, a, tn, an, unresolved) {
   if (!g) return;
   const n = tn || curOf(g);                  // R10: [[#H]] = this note
   if (await cvLinkOpen(n, an)) return;      // cvf-links CVR-A-096: [[X.canvas]] opens the canvas, never makes X.canvas.md
-  if (unresolved) await createNote(n);
+  if (unresolved && await createNote(n) === "ok") await tplCreated(n);   // goal tpl-ui: the Templates trigger
   if (modKey(e)) {                            // R6.4: new tab, same group
     await flushSave(g);
     // #171: the new tab goes DIRECTLY RIGHT of the active one (openNewTab's contract; stock 1.13.7 cfA*,cfB,cfC +
@@ -8886,17 +9320,31 @@ async function noteLinkOpen(e, a, tn, an, unresolved) {
 /* #572: an internal markdown link [label](Note.md) in live preview opens its note on a plain click, as its
    reading-view twin (Rust md_link_target / md_link_internal_ok renders it as a.wiki) does. Same target rules:
    %XX decoded, a leading ./ and a trailing .md dropped; anything with a ':' (a scheme), an absolute path or a
-   '..' segment is NOT a note link and stays swallowed (S1: extClick never routes, the a.ext gate owns http(s)). */
+   '..' segment is NOT a note link and stays swallowed (S1: extClick never routes, the a.ext gate owns http(s)).
+   Bot review #583: the rules run on the WHOLE decoded "note#anchor" (as Rust does: [x](Note.md#/../x) is not a
+   link there, so it must not open here), and %XX is decoded byte by byte like md_link_target: each valid %XX
+   becomes its byte, an invalid one stays literal (decodeURIComponent threw on ONE bad escape and kept the whole
+   string undecoded: "%2e%2e/x%ZZ.md" passed the '..' test and a click created a note in a folder "%2e%2e"). */
+function ltDecode(s) {
+  const b = new TextEncoder().encode(s), v = [];
+  const hx = c => c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+  for (let i = 0; i < b.length; i++) {
+    if (b[i] === 37 && i + 2 < b.length) { const h = hx(b[i + 1]), l = hx(b[i + 2]); if (h >= 0 && l >= 0) { v.push(h * 16 + l); i += 2; continue; } }
+    v.push(b[i]);
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(v));   // invalid UTF-8 -> U+FFFD and a leading U+FEFF kept, as String::from_utf8_lossy
+}
 function ltTarget(u) {
   let d = String(u || "");
   if (!d || d.includes(":")) return null;
-  try { d = decodeURIComponent(d); } catch (_) { /* a stray % stays literal, as in Rust */ }
+  d = ltDecode(d);
   if (d.startsWith("./")) d = d.slice(2);
   const i = d.indexOf("#");
   let n = i >= 0 ? d.slice(0, i) : d;
   const an = i >= 0 ? d.slice(i + 1) : "";
   if (n.endsWith(".md")) n = n.slice(0, -3);
-  if (d.includes(":") || /^[/\\]/.test(n) || n.split(/[/\\]/).includes("..")) return null;
+  const t = i >= 0 ? n + "#" + an : n;          // = Rust md_link_target(dest)
+  if (t.includes(":") || /^[/\\]/.test(t) || t.split(/[/\\]/).includes("..")) return null;
   return { n, an };
 }
 function ltClick(e, a) {
@@ -8937,6 +9385,72 @@ const pvQuiet = (P, fn) => {
   if (pvTouched(P, P._pvObs.takeRecords())) P._pvDirty = true;
   try { return fn(); } finally { P._pvObs.takeRecords(); }
 };
+/* fold-heading in Reading view (RECON R1 R2 R3 R6 R7). Top-level block k of #preview starts at source
+   line g.pvLines[k] (1-based), so a top-level h1-h6 maps to its 0-based source line i and uses the SAME
+   rules and record as the editor: an arrow only where Ed.hfHas(levels, i), a fold hides every following
+   top-level block up to Ed.hfRange's end, the record is hfGet/hfPut of the note's path. Idempotent: it
+   drops its own arrows + hidden marks first, so the retained reading DOM (modeswitch opt2) is resynced
+   from the record on every show and on the live Settings toggle (Ed.onFoldHeading). Fails safe: a map
+   out of step with the DOM (a plugin added blocks) = no arrows, nothing hidden. createElement only, the
+   heading's own text is never read or written. */
+function pvFold(g, P, src) {
+  for (const b of P.querySelectorAll(":scope > * > button.hfold")) b.remove();
+  for (const e of P.querySelectorAll(":scope > .hf-hid")) e.classList.remove("hf-hid");
+  const ch = P.children, bl = g.pvLines, n = curOf(g);
+  if (!Ed.FH_ON || !n || !bl || !ch.length || ch.length !== bl.length) return;
+  const lv = Ed.hfLevels(String(src).split("\n")), fo = new Set(hfGet(n));
+  let to = -1;                                  // last source line hidden by an enclosing fold
+  for (let k = 0; k < ch.length; k++) {
+    const el = ch[k], i = bl[k] - 1;
+    if (i <= to) el.classList.add("hf-hid");    // nested headings inside keep their own arrow + state (R3)
+    if (!/^H[1-6]$/.test(el.tagName) || !Ed.hfHas(lv, i)) continue;
+    const open = !fo.has(i);
+    el.insertBefore(pvFoldBtn(g, i, open), el.firstChild);
+    if (!open) to = Math.max(to, Ed.hfRange(null, i, lv)[1]);
+  }
+}
+function pvFoldBtn(g, i, open) {
+  const b = document.createElement("button"), lab = open ? Ed.hfTx("edfold-fold", "Fold heading") : Ed.hfTx("edfold-unfold", "Unfold heading");
+  b.type = "button";
+  b.className = open ? "hfold" : "hfold is-folded";
+  b.dataset.hfl = String(i);
+  b.setAttribute("aria-expanded", open ? "true" : "false");
+  b.setAttribute("aria-label", lab);
+  b.title = lab;
+  b.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); pvFoldFlip(g, i); });   // a native button: Enter/Space click too
+  return b;
+}
+function pvFoldFlip(g, i) {
+  const n = curOf(g), P = g.preview, cm = g.view && g.view.cm;
+  if (!n || !P) return;
+  const cur = hfGet(n), want = !cur.includes(i);
+  // the hidden editor of this same note folds too (its Ed.hfSave writes the record); otherwise write it here
+  if (!(cm && g.view.name === n && Ed.hfToggle(cm, i, want))) hfPut(n, want ? cur.concat(i) : cur.filter(x => x !== i));
+  pvQuiet(P, () => pvFold(g, P, g.editor.value));   // the fold is view state: not a touch of the retained DOM
+  const b = P.querySelector('button.hfold[data-hfl="' + i + '"]');   // i is an integer: no selector injection
+  if (b) b.focus();
+}
+/* fold-heading commands (RECON R5). Editing modes: CM6 through Ed.hfAll / Ed.hfStep (their fold state change
+   writes the record via Ed.hfSave). Reading view has no text cursor, so only fold all / unfold all apply: the
+   hidden editor of the same note folds too when it is mounted, else the record is written here; then resync. */
+const hfCmdOn = () => Ed.FH_ON && mdActive();
+const hfCmdCaret = () => hfCmdOn() && edEditable();
+function cmdFold(kind) {             // "all" | "none" | "more" | "less"
+  if (!hfCmdOn()) return;
+  const g = fg(), n = curOf(g), all = kind === "all" || kind === "none";
+  if (isReading(g)) {
+    if (!all || !n || !g.preview) return;
+    const cm = g.view && g.view.cm, src = g.editor.value;
+    if (!(cm && g.view.name === n && Ed.hfAll(cm, kind === "all")))
+      hfPut(n, kind === "all" ? Ed.hfAllLines(Ed.hfLevels(String(src).split("\n"))) : []);
+    pvQuiet(g.preview, () => pvFold(g, g.preview, src));
+    return;
+  }
+  const cm = Ed.cm(g);
+  if (!cm) return;
+  if (all) Ed.hfAll(cm, kind === "all"); else Ed.hfStep(cm, kind === "more");
+}
+Ed.onFoldHeading = () => { for (const g of groups()) if (g.preview && isReading(g)) pvQuiet(g.preview, () => pvFold(g, g.preview, g.editor.value)); };
 async function preview(g, sw) {   // sw: called by setMode (the edit -> reading switch)
   const src = g.editor.value, P = g.preview;
   // modeswitch opt2: the reading DOM is RETAINED while the pane shows the edit
@@ -8951,6 +9465,7 @@ async function preview(g, sw) {   // sw: called by setMode (the edit -> reading 
       && k.pp === (PPOST ? PPOST.gen : 0) && k.pg === (window.Props ? Props.gen : 0)
       && !P._pvDirty && !pvTouched(P, P._pvObs.takeRecords())) {
     g.pvLines = k.lines;
+    pvQuiet(P, () => pvFold(g, P, src));   // fold-heading: the record may have moved while the DOM sat retained
     mswpMark("render"); mswpMark("html"); mswpMark("blines"); mswpMark("wire");
     return;
   }
@@ -8995,10 +9510,12 @@ async function preview(g, sw) {   // sw: called by setMode (the edit -> reading 
   // #187: mermaid fences -> trust guard / diagram (ui/mermaid.js). A plugin that registered
   // its own "mermaid" code-block processor keeps them (PPOST below).
   if (window.Merm && !(Ed.cbHook && Ed.cbHook.has("mermaid"))) try { Merm.reading(g.preview); } catch (e) { console.error("[mermaid]", e); }
+  try { bsReadingFill(g.preview, src, curOf(g)); } catch (e) { console.error("[bases] reading:", e); }   // goal bases-p5 UI-32/34: ```base fences + ![[x.base]] -> live bases
   mswpMark("html");
   // #119: the Properties block, read-only, above the body (visible mode); it maps to line 1
   { const pb = window.Props && Props.readingBlock(src); if (pb) { g.preview.insertBefore(pb, g.preview.firstChild); pvL = [1].concat(pvL); } }
   g.pvLines = pvL;
+  pvFold(g, P, src);                         // fold-heading: arrows + recorded folds (before the observer is armed)
   mswpMark("blines");
   for (const a of g.preview.querySelectorAll("a.tag"))
     a.onclick = e => { e.preventDefault(); tagSearch(a.dataset.tag); };
@@ -9057,7 +9574,7 @@ async function pvWikiClick(a, e) {
   const n = wikiTarget(a) || curOf(g), an = wikiAnchor(a);  // R10: [[#H]] = this note
   if (await cvLinkOpen(n, an)) return;          // cvf-links CVR-A-096: [[X.canvas]] opens the canvas
   if (a.classList.contains("wiki-unresolved"))   // R3.5: click creates the note
-    await createNote(n);
+    if (await createNote(n) === "ok") await tplCreated(n);   // goal tpl-ui: the Templates trigger
   if (modKey(e)) {                               // R6.4: open in NEW TAB, same group
     await flushSave(g);
     // #171: the new tab goes DIRECTLY RIGHT of the active one (openNewTab's contract; stock 1.13.7 cfA*,cfB,cfC +
@@ -9339,6 +9856,7 @@ async function cmdNewNote() {                // new note in a NEW tab of the foc
     r = await createNote(name);
   }
   if (r !== "ok") return;                    // no tab for a note that is not on disk
+  await tplCreated(name);                    // goal tpl-ui: the Templates trigger (off unless the user turned it on)
   g.tabs.push(mkTab(name));
   g.active = g.tabs.length - 1;
   await loadActive(g);
@@ -9415,6 +9933,7 @@ function qsItems() {                 // switcher source: MRU first, rest a-z, th
 let qsFiles = [];
 async function qsOpenFile(p, ev, how) {
   if (/\.excalidraw$/i.test(p) && excalOn()) return openExcal(p, ev, how);   // goal excal-core: a plain drawing opens in the core view
+  if (bsOpens(p)) return openBase(p, ev, how);   // goal bases-p2: a .base opens the table view while Bases is on (off: File recovery, below)
   if (Ed.isPdf(p)) return openPdf(p, ev, how);
   if (Ed.isImg(p)) return openImage(p, ev, how);
   if (Ed.isAudio(p)) return openAudio(p, ev, how);
@@ -9428,9 +9947,9 @@ async function qsCanvasList() {
   try { return (await inv("canvas_io", { op: "list", path: "" })).slice().sort(); } catch (_) { return []; }
 }
 const qslSafe = s => String(s).replace(/[|\]\[]/g, "_");
-CENSUS.push(() => modalKind === "qs" ? " [qsl:" + mdItems.map(it => qslSafe(it.label)).join("|") + "]" : "");   // cvf-explorer CVR-A-067: the switcher's offered rows, in order
+/*#census*/CENSUS.push(() => modalKind === "qs" ? " [qsl:" + mdItems.map(it => qslSafe(it.label)).join("|") + "]" : "");   // cvf-explorer CVR-A-067: the switcher's offered rows, in order
 CENSUS.push(() => " [tabt:" + groups().map(g => [...g.tabsEl.querySelectorAll(".tab .t")].map(e => e.textContent.replace(/[[\]|;]/g, "")).join(";")).join("|") + "]");   // cvf-explorer CVR-A-086: the painted tab titles, per pane (";" between tabs, "|" between panes)
-/* gh-icons census BEGIN — phase ghicons (#18 #20 #21). Read-only DOM probe, published every refresh.
+/*#/census*//* gh-icons census BEGIN — phase ghicons (#18 #20 #21). Read-only DOM probe, published every refresh.
    [ghe:<n>[:<root>/<text>;...]] = text nodes carrying an emoji / pictograph code point
    (U+1F300-1FAFF, U+2600-27BF, U+1F000-1F2FF) inside an ICON surface: ribbon, sidebar tab
    headers + toolbars, tab bars (tab headers + view-header actions), status bar, open menus,
@@ -9446,7 +9965,7 @@ const GH_SURF = "#ribbon, #stabs, #rtabs, #bar, #bmbar, #sbar, #hkclear, .tabbar
   ".canvas-edge-toolbar, .canvas-edge-menu, button, [role=button], [role=menuitem]";
 const ghClean = s => Array.from(s.replace(/[[\]|;]/g, " ").replace(/\s+/g, " ").trim()).slice(0, 40).join("");
 const ghRoot = r => (r.id || (r.classList && r.classList[0]) || r.tagName.toLowerCase()) + (r.dataset && r.dataset.menu ? "." + r.dataset.menu : "");
-CENSUS.push(() => {
+/*#census*/CENSUS.push(() => {
   const seen = new Set(), bad = [];
   for (const r of document.querySelectorAll(GH_SURF)) {
     const w = document.createTreeWalker(r, NodeFilter.SHOW_TEXT);
@@ -9475,7 +9994,7 @@ CENSUS.push(() => {
     " [ghw:" + [side("L", "side", "stabs"), side("R", "rside", "rtabs")].filter(Boolean).join("|") + "]" +
     " [ghdv:" + [dv("l", "ldiv"), dv("r", "rdiv")].filter(Boolean).join("|") + "]";
 });
-/* gh-icons census END */
+/*#/census*//* gh-icons census END */
 /* listtoggle A3 (found by the gate phase, not by reading): the palette input
    TAKES the DOM selection, so a palette command that reads the editor
    selection (Ed.sel) found none and was a silent no-op — "Toggle bullet list"
@@ -9633,6 +10152,7 @@ async function qsCreateNote(name, how = "cur") {
   }
   const r = await createNote(target);
   if (r === "err") return;              // no tab for a note that is not on disk
+  if (r === "ok") await tplCreated(target);   // goal tpl-ui: the Templates trigger
   await qsOpenHow(target, how);         // "exists" (racing writer) -> open it, untouched
 }
 const QS_FOOT = [["↑↓", "to navigate"], ["↵", "to open"], ["ctrl ↵", "to open in new tab"],
@@ -9812,7 +10332,8 @@ if (PLG) {
     // anyway, as every core plugin is in stock enabled or not: plugins read .enabled and instance.options (empty:
     // a plugin falls back to its own defaults); Kanban's settings tab threw on plugins.templates.enabled.
     // daily-notes is the real core plugin (issue #115, the DN block below replaces this entry).
-    templates: { enabled: false, instance: { id: "templates", options: {} } },
+    // goal tpl-ui: the Templates core plugin is ui/templates.js (TPL); this stub only stands in if that file failed to load
+    templates: (typeof TPL !== "undefined" && TPL && TPL.plugin) || { enabled: false, instance: { id: "templates", options: {} } },
     "daily-notes": { enabled: false, instance: { id: "daily-notes", options: {} } },
   });
 }
@@ -9849,8 +10370,9 @@ let CANVAS = null;
   }
 }
 /* goal excal-core: the Excalidraw core plugin (ui/plugins/excalidraw.js), upstream @excalidraw/excalidraw 0.18.1
-   (MIT). Factory taken ONCE here and removed from window. OFF by default: on only by the Core plugins switch
-   (core-plugins.json "excalidraw", per vault; settings.js boot read). .excalidraw.md = a note (read_note /
+   (MIT). Factory taken ONCE here and removed from window. ON by default (goal excal-on, operator 2026-12-19): no
+   core-plugins.json "excalidraw" key => on, an explicit false is respected (per vault; settings.js boot read
+   CORE_SPLIT.vaultOn; the Core plugins switch writes the key). .excalidraw.md = a note (read_note /
    write_note); plain .excalidraw through excal_io (vault-confined). Network: deps.net = the app-side grant (Rust
    excalnet.rs, per vault folder, native consent on enable); ON adds only Browse libraries via open_external. */
 let EXCAL = null;
@@ -9875,6 +10397,14 @@ let EXCAL = null;
         lang: () => (window.I18N && I18N.lang && I18N.lang()) || "en",
         // "Allow network access": the app-side grant only (Rust excalnet.rs); set(true) asks natively, set(false) never asks
         net: { get: () => inv("excal_net_get"), set: on => inv("excal_net_set", { on: on === true }) },
+        // goal excal-export (#606): Export image -> a NEW .png / .svg in the vault (excal_io export: create-new only,
+        // vault-confined, SVG without remote references); font = a bundled font's bytes for the SVG (excal_font)
+        exportImage: async (p, dataB64) => {
+          const wrote = await inv("excal_io", { op: "export", path: p, data: dataB64 });
+          try { await refreshTree(); } catch (_) {}   // the new file shows in the explorer at once (as a new canvas)
+          return wrote;
+        },
+        font: rel => inv("excal_font", { path: rel }),
         // the one way out (Browse libraries / an element link, network ON only): open_external, scheme re-checked in Rust
         openExternal: url => inv("open_external", { url }),
         // embedded vault images (ui/plugins/excalidraw/media.js): the existing image index + #144 Render media
@@ -9895,13 +10425,181 @@ let EXCAL = null;
           ready: () => (window.__osExcalCfg ? __osExcalCfg.ready() : Promise.resolve()),
           on: f => { if (window.__osExcalCfg) __osExcalCfg.on(f); },
         },
-        // no app-wide pref: on/off is per vault only (core-plugins.json, settings.js boot read); a fresh window starts OFF
+        // no app-wide pref: on/off is per vault only (core-plugins.json, settings.js boot read); a fresh window starts off
+        // until that read, which turns it ON unless the vault says "excalidraw": false (goal excal-on)
       });
       ip.plugins.excalidraw = EXCAL.plugin;
       EXCAL.plugin.load().catch(e => console.error("[excalidraw] load:", e));
     } catch (e) { console.error("[excalidraw] core plugin:", e); EXCAL = null; }
   }
 }
+/* goal bases-p2: the Bases core plugin (ui/plugins/bases.js + bases-table.js), a .base as a READ-ONLY table with
+   virtual scrolling and live updates. Factory taken ONCE here and removed from window. ON by default (goal
+   dfon): core-plugins.json "os-bases": false (our key, not stock's "bases") turns it off (settings.js boot read,
+   CORE_SPLIT.vaultOn(..., "os-bases", true)). All data comes from Rust (bases_open / bases_query / bases_close,
+   basescmd.rs, vaultfs only); remote images only with the app-side grant (bases_net_get / bases_net_set, D-1). */
+let BASES = null;
+{
+  const f = window.__osBasesFactory;
+  try { delete window.__osBasesFactory; } catch (_) {}
+  if (PLG && typeof f === "function") {
+    const ip = PLG.app.internalPlugins;
+    try {
+      BASES = f({
+        X: PLG.X, app: PLG.app, config: ip.config, inv,
+        fileOf: p => { try { return PLG.app.vault.getAbstractFileByPath(p) || null; } catch (_) { return null; } },
+        icon: n => lucideSvg(n),
+        imgSrc: p => (Ed.mediaOn && !Ed.mediaOn()) ? null : Ed.imgSrc(p),
+        // BASES-UI-45: click = this tab, Ctrl/Cmd (or middle) = new tab, Ctrl/Cmd+Alt = split right
+        open: (p, ev) => basesOpenPath(p, ev).catch(e => console.error("[bases] open:", e)),
+        // P3 D-6 New: the default new-note folder (fallback when no file.inFolder filter) and the tree refresh after a create
+        newFolder: () => bsNewFolder(),
+        created: () => refreshTree(),
+        changed: () => { updateTitle(); bsRibbonSync(); bsOnSync(); try { bsEmbSync(); } catch (_) {} },   // try: TDZ-safe before the embed glue below has run
+        /* goal bases-p4 cell editing (ui/plugins/bases-cells.js): the editors showing a note (a cell commit is ONE
+           change in that buffer: the editor reflects it, its save merges, its undo works — as propsRenameAll),
+           the app's rename path (the file-name cell, UI-59), the file menu (UI-20), the notice line */
+        cms: p => {
+          const n = String(p).replace(/\.md$/i, "");
+          return typeof Ed === "undefined" ? [] : groups().filter(x => x.active >= 0 && !x.tabs[x.active].kind && x.tabs[x.active].name === n).map(x => Ed.cm(x)).filter(Boolean);
+        },
+        rename: (o, n) => renameThenAsk(o, n),
+        fileMenu: (e, p) => fileMenu(e, p),
+        notice: m => say(m, "bases"),
+      });
+      ip.plugins.bases = BASES.plugin;
+      BASES.plugin.load().catch(e => console.error("[bases] load:", e));
+    } catch (e) { console.error("[bases] core plugin:", e); BASES = null; }
+  }
+}
+function basesOn() { try { return !!(BASES && BASES.isRegistered()); } catch (_) { return false; } }   // try: TDZ-safe before BASES exists
+function basesTouched() { try { if (BASES) BASES.touched(); } catch (_) {} }
+/* goal bases-p5 embeds (BASES-UI-32..35, FMT-43, SEM-19; bases.js BASES.embed). Live Preview: a ```base fence is a
+   block widget (editor.js Ed.cbField -> Ed.basesEmb.fence), ![[x.base]] / ![[x.base#View]] a Leaf widget
+   (Ed.basesEmb.file). Reading: bsReadingFill swaps the rendered fence / the "!" + a.wiki pair for a live base. The
+   NOTE scrolls (cm.scrollDOM / #preview) and the rows bind against it. `this` = the host note. Embeds inside a note
+   embed (.markdown-embed) stay as rendered (note embeds are depth 1, FR-CONC-19). Bases off: nothing changes. */
+let bsListCache = null, bsListAt = 0;
+async function bsBaseList() {
+  if (!bsListCache || Date.now() - bsListAt > 2000) { try { bsListCache = await inv("bases_list"); } catch (_) { bsListCache = []; } bsListAt = Date.now(); }
+  return bsListCache || [];
+}
+/* an embed resolves exactly like a [[x.base]] link (cvRefCanvas): case-insensitive path, else the shortest same-named file */
+function bsRefBase(to, list) {
+  const t = String(to || "").split("|")[0].split("#")[0].trim().replace(/^\/+/, "").toLowerCase();
+  if (!/\.base$/.test(t)) return null;
+  const ex = list.find(c => c.toLowerCase() === t);
+  if (ex) return ex;
+  if (t.includes("/")) return null;
+  const c = list.filter(x => x.toLowerCase().split("/").pop() === t).sort((a, b) => a.length - b.length || a.localeCompare(b));
+  return c[0] || null;
+}
+function bsNoteOfCm(cm) { const g = groups().find(x => Ed.cm(x) === cm); const n = g ? curOf(g) : null; return n ? n + ".md" : null; }
+/* ![[x.base(#View)]] into s. o = { target, view, host | cm, scroller, link (reading: the a.wiki to restore when unresolved) } */
+function bsEmbFile(s, o) {
+  let off = null, gone = false;
+  const host = o.host || (o.cm ? bsNoteOfCm(o.cm) : null);
+  bsBaseList().then(list => {
+    if (gone || !BASES) return;
+    const p = bsRefBase(o.target, list);
+    if (!p) {
+      if (o.link && s.isConnected) s.replaceWith(document.createTextNode("!"), o.link);
+      else { s.classList.add("is-unresolved"); s.textContent = o.target; }
+      return;
+    }
+    off = BASES.embed.mount(s, { host, base: p, view: o.view == null ? null : o.view, scroller: o.scroller || (o.cm ? o.cm.scrollDOM : null) });
+  }).catch(e => console.error("[bases] embed:", e));
+  return () => { gone = true; if (off) off(); };
+}
+if (typeof Ed !== "undefined") Ed.basesEmb = {
+  on: () => basesOn(),
+  fences: text => (BASES ? BASES.embed.fences(text) : []),
+  fence: (w, o) => (BASES ? BASES.embed.mount(w, Object.assign({ fence: true }, o)) : null),
+  file: (s, o) => bsEmbFile(s, o),
+};
+function bsReadingFill(P, src, note) {
+  if (!P) return;
+  if (P._bsOff) for (const f of P._bsOff.splice(0)) { try { f(); } catch (_) {} }
+  P._bsOff = [];
+  if (!basesOn()) return;
+  const host = note ? note + ".md" : null;
+  if (!host) return;
+  const fs = BASES.embed.fences(src), norm = s => String(s).replace(/\r\n/g, "\n").split("\n").map(l => l.trim()).join("\n").trim();
+  let k = 0;
+  const own = !(Ed.cbHook && Ed.cbHook.has("base"));   // a plugin processor for "base" wins (as for mermaid)
+  if (own) for (const code of [...P.querySelectorAll("pre > code.language-base")]) {
+    if (code.closest(".markdown-embed")) continue;
+    const t = norm(code.textContent);
+    let j = k;
+    while (j < fs.length && norm(fs[j].src) !== t) j++;
+    if (j >= fs.length) continue;   // a fence Rust does not count (e.g. in a blockquote): stays code (no write-back target)
+    k = j + 1;
+    const d = document.createElement("div");
+    d.className = "block-language-base";
+    code.parentElement.replaceWith(d);
+    const off = BASES.embed.mount(d, { fence: true, host, nth: j, scroller: P });
+    if (off) P._bsOff.push(off);
+  }
+  for (const a of [...P.querySelectorAll('a.wiki[data-note$=".base" i]')]) {
+    if (a.closest(".markdown-embed")) continue;
+    const bang = a.previousSibling;
+    if (!bang || bang.nodeType !== 3 || !bang.nodeValue.endsWith("!")) continue;
+    bang.nodeValue = bang.nodeValue.slice(0, -1);
+    const s = document.createElement("span");
+    s.className = "internal-embed bases-embed-host";
+    s.style.display = "block";
+    a.replaceWith(s);
+    P._bsOff.push(bsEmbFile(s, { target: a.dataset.note, view: a.dataset.anchor || null, host, scroller: P, link: a }));
+  }
+}
+/* Bases turned on / off: every Live Preview row and fence widget and every reading view renders again */
+let bsEmbWas = false;
+function bsEmbSync() {
+  const on = basesOn();
+  if (on === bsEmbWas) return;
+  bsEmbWas = on;
+  bsListCache = null;
+  try { Ed.lpBust(); } catch (_) {}
+  for (const g of groups()) {
+    try { const v = g.view; if (v && v.cm && v._lpFx) v.cm.dispatch({ effects: v._lpFx.of(null) }); } catch (e) { console.error(e); }
+    if (g.preview) g.preview._pvk = null;
+    if (isReading(g)) preview(g).catch(e => console.error("[bases] reading:", e));
+  }
+  try { Ed.cbRefresh(); } catch (_) {}
+}
+async function openBase(path, ev, how) {   // how: as openPdf — undefined = by the event | "here" | "tab" | "split"
+  if (!basesOn()) { say(I18N.tk("bases-off", "Bases is turned off (Settings › Core plugins)"), "bases"); return null; }
+  if (!how) how = ev && (ev.button === 1 || ev.ctrlKey || ev.metaKey) ? "tab" : "here";
+  const leaf = how === "split" ? PLG.app.workspace.getLeaf("split", "vertical") : PLG.app.workspace.getLeaf(how === "here" ? false : "tab");
+  await leaf.setViewState({ type: BASES.VIEW, state: { file: path }, active: true });
+  return leaf;
+}
+async function basesOpenPath(p, ev) {
+  const how = ev && (ev.ctrlKey || ev.metaKey) && ev.altKey ? "split" : ev && (ev.button === 1 || ev.ctrlKey || ev.metaKey) ? "tab" : "here";
+  if (/\.md$/i.test(p)) {
+    const n = p.slice(0, -3);
+    if (how === "split") return splitWith(fg(), "row", mkTab(n));
+    return qsOpenNote(n, how === "tab" ? "tab" : "cur");
+  }
+  if (/\.base$/i.test(p)) return openBase(p, null, how);
+  return qsOpenFile(p, ev, how === "here" ? undefined : how);
+}
+/*#census*/CENSUS.push(() => (BASES && BASES.views.size ? BASES.census() : ""));
+/*#/census*//* goal bases-p2 harness probe (phase basesui): [ribbon:bases@x,y] the "Create new base" ribbon button while shown,
+   [bsrow:<path>@x,y:<tag>|...] every painted explorer row of a .base file (centre + the tag it paints, UI-5) */
+/*#census*/CENSUS.push(() => {
+  const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2); };
+  let t = typeof bsRibbonBtn !== "undefined" && bsRibbonBtn && !bsRibbonBtn.hidden && bsRibbonBtn.getClientRects().length ? " [ribbon:bases@" + c(bsRibbonBtn) + "]" : "";
+  const rows = [...document.querySelectorAll("#tree .trow.file")].filter(r => /\.base$/i.test(r.dataset.file || "") && r.getClientRects().length);
+  if (rows.length) t += " [bsrow:" + rows.map(r => String(r.dataset.file).replace(/[[\]|@:,]/g, "_") + "@" + c(r) + ":" + ((r.querySelector(".ttag") || {}).textContent || "-")).join("|") + "]";
+  return t;
+});
+/*#/census*/function bsRibbonSync() { if (typeof bsRibbonBtn !== "undefined" && bsRibbonBtn) bsRibbonBtn.hidden = !basesOn(); }   // the ribbon button (item: creation entry points) follows on/off
+/* BASES-UI-5: .base rows are listed (BASE tag, fileRow) only while Bases is on, as .canvas with Canvas: a toggle
+   re-lists the explorer once (bsTreeOn = what the last refreshTree listed). */
+var bsTreeOn = false;   // var: refreshTree may run before this line
+function bsOnSync() { if (state && basesOn() !== bsTreeOn) refreshTree().catch(e => console.error("[bases] tree:", e)); }
+function bsOpens(p) { return /\.base$/i.test(p) && basesOn(); }
 /* goal cv-vault CV-108: the ribbon's "Create new canvas" button. Built here (not in index.html) and shown only
    while the canvas view type is registered (core plugin on); a click makes the canvas in the active file's
    folder, like the command. Visibility follows enable/disable through cvRibbonSync. */
@@ -9912,7 +10610,7 @@ var cvRibbonBtn = (() => {   // var: canvasTok may run before this line
   b.id = "cvribbonbtn";
   b.title = "Create new canvas";
   b.setAttribute("aria-label", "Create new canvas");
-  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="13" width="7" height="8" rx="1"/><path d="M10 6h4a3 3 0 0 1 3 3v4"/></svg>';
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="13" width="7" height="8" rx="1"/><path d="M10 6h4a3 3 0 0 1 3 3v4"/></svg>';   // BESPOKE glyph (not Lucide), drawn for this app
   b.hidden = true;
   b.addEventListener("click", () => cmdNewCanvas(cvNewCanvasFolder()));
   rb.appendChild(b);
@@ -9968,7 +10666,7 @@ const exNop = { open: 0, keep: 0, miss: 0, last: "-" };   // diagnostic counters
    live DOM selection (a native selection over the editor = the drag selected text instead of reaching the canvas) */
 const exFx = { closed: 0 };
 const exShown = el => !!(el && el.isConnected && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
-CENSUS.push(() => {
+/*#census*/CENSUS.push(() => {
   if (!excalOn()) return "";
   const dsc = el => !el || !el.tagName ? "-" : (el.tagName.toLowerCase() + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/)[0] : "") + (el.id ? "#" + el.id : "")).replace(/[^A-Za-z0-9_.#-]/g, "_").slice(0, 32);
   let mc = 0, pr = 0, aiv = 0, sel = "-";
@@ -9981,9 +10679,9 @@ CENSUS.push(() => {
   return " [exfx:mk=" + (modalKind || "-") + ",mh=" + ($("modal").hidden ? 1 : 0) + ",mc=" + mc + ",pr=" + pr + ",ae=" + dsc(a) +
     ",aiv=" + aiv + ",hf=" + hf + ",sel=" + sel + ",cl=" + exFx.closed + "]";
 });
-/* excal-ux census [exrow:<path>[*]@x,y|...] (harness phase excalux): the File explorer rows of plain drawings that are
+/*#/census*//* excal-ux census [exrow:<path>[*]@x,y|...] (harness phase excalux): the File explorer rows of plain drawings that are
    on screen, "*" = the active (highlighted) row, x,y = a point on the row name; "-" = none. Off = no token. */
-CENSUS.push(() => {
+/*#census*/CENSUS.push(() => {
   if (!excalOn()) return "";
   const out = [];
   for (const r of document.querySelectorAll("#tree .trow.file")) {
@@ -9997,7 +10695,7 @@ CENSUS.push(() => {
 });
 CENSUS.push(() => excalOn() ? " [exnop:" + exNop.open + "," + exNop.keep + "," + exNop.miss + "|" + String(exNop.last).replace(/[|\]\[]/g, "_") + "]" +
   (EXCAL.loadLog ? " [exld:" + EXCAL.loadLog.n + "|" + String(EXCAL.loadLog.last).replace(/[|\]\[]/g, "_") + "]" : "") : "");
-/* "Excalidraw: Create new drawing" (command + ribbon), goal excal-new (operator 2026-12-15): one click = a NEW plain
+/*#/census*//* "Excalidraw: Create new drawing" (command + ribbon), goal excal-new (operator 2026-12-15): one click = a NEW plain
    "Drawing <id>.excalidraw" (upstream JSON, empty scene), named and placed exactly like New note ("Untitled-<id>",
    newFileId; the vault root, where cmdNewNote creates), through excal_io create (O_EXCL: an existing name is never
    overwritten; EEXIST -> "Drawing <id>-<i>", the same retry as New note), opened + focused in a new tab. Edits are
@@ -10039,7 +10737,7 @@ var wsmRibbonBtn = (() => {                 // after cvRibbonBtn in the strip: n
   b.id = "wsmribbonbtn";
   b.title = "Manage workspace layouts";
   b.setAttribute("aria-label", "Manage workspace layouts");
-  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>';
+  b.innerHTML = lucideSvg("panels-top-left");
   b.addEventListener("click", () => wsmOpenModal(false));
   rb.appendChild(b);
   return b;
@@ -10058,7 +10756,7 @@ var exRibbonBtn = (() => {                  // last in the strip, hidden while o
   b.id = "exribbonbtn";
   b.title = "Create new drawing";
   b.setAttribute("aria-label", "Create new drawing");
-  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>';
+  b.innerHTML = lucideSvg("pen-tool");
   b.hidden = true;
   b.addEventListener("click", () => cmdNewExcal());
   rb.appendChild(b);
@@ -10066,6 +10764,67 @@ var exRibbonBtn = (() => {                  // last in the strip, hidden while o
 })();
 function exRibbonSync() { if (typeof exRibbonBtn !== "undefined" && exRibbonBtn) exRibbonBtn.hidden = !excalOn(); }
 setTimeout(exRibbonSync, 0);
+/* goal bases-p2 BASES-UI-1..6, UI-54: creating a base. Rust bases_create makes an EMPTY "Untitled[ N].base"
+   (O_EXCL through vaultfs, never an overwrite; 0 bytes = one table view, file name column, all vault files,
+   BASES-UI-4 / FMT-2). Every entry point is there only while Bases is on (off = nothing is created). */
+function BS_OFF() { return I18N.tk("bases-off", "Bases is turned off (Settings › Core plugins)"); }
+async function bsNewFolder() {            // the default new-file folder (app.json newFileLocation, as New note)
+  let n = "";
+  try { n = String(await inv("qs_new_name", { query: "Untitled", active: qsActiveNote() }) || ""); } catch (_) { n = ""; }
+  return n.includes("/") ? n.slice(0, n.lastIndexOf("/")) : "";
+}
+async function bsCreate(folder) {         // -> the new vault path, or null (refusal shown)
+  if (!state) return null;
+  if (!basesOn()) { say(BS_OFF(), "bases"); return null; }
+  let p;
+  try { p = await inv("bases_create", { folder: String(folder || "").replace(/^\/+|\/+$/g, "") }); }
+  catch (e) { say(String(e && e.message || e), "bases"); return null; }
+  await refreshTree();
+  return p;
+}
+/* BASES-UI-1 (palette), UI-2 (ribbon), UI-54 (empty tab): the base lands in the default new-file folder and opens
+   in the active tab. UI-3 (folder menu, `folder` given): <folder>/Untitled.base, opened, the explorer row's inline
+   rename active. */
+async function cmdNewBase(folder) {
+  const inFolder = folder !== undefined;
+  const p = await bsCreate(inFolder ? folder : await bsNewFolder());
+  if (!p) return null;
+  await openBase(p, null, "here");
+  treeHighlight();
+  if (inFolder) {
+    const dir = String(folder || "").replace(/^\/+|\/+$/g, "");
+    const fr = dir ? [...document.querySelectorAll("#tree .trow.folder")].find(r => r.dataset.folder === dir) : null;
+    if (fr && !fr.classList.contains("open")) fr.click();
+    try { exRenStart("file", p); } catch (e) { console.error("[bases] rename:", e); }
+  }
+  updateTitle();
+  return p;
+}
+/* BASES-UI-6: editor Insert > New base = a new base (default folder) embedded at the cursor as ![[<path>]]; the
+   note keeps the focus (the base does not open). */
+async function bsInsertNew() {
+  const g = fg();
+  const p = await bsCreate(await bsNewFolder());
+  if (!p || fg() !== g) return p;
+  const s = "![[" + p + "]]";
+  edEdit((v, a, b) => [v.slice(0, a) + s + v.slice(b), a + s.length, a + s.length]);
+  return p;
+}
+var bsRibbonBtn = (() => {                  // BASES-UI-2: "Create new base", the LAST ribbon action, hidden while off
+  const rb = document.getElementById("ribbon");
+  if (!rb || !BASES) return null;
+  const b = document.createElement("button");
+  b.id = "bsribbonbtn";
+  const t = I18N.tk("bases-create-new", "Create new base");
+  b.title = t;
+  b.setAttribute("aria-label", t);
+  b.innerHTML = lucideSvg("layout-list");
+  b.hidden = true;
+  b.addEventListener("click", () => { cmdNewBase().catch(e => console.error("[bases] new:", e)); });
+  rb.appendChild(b);
+  setTimeout(() => { if (b.parentNode === rb && rb.lastElementChild !== b) rb.appendChild(b); bsRibbonSync(); }, 0);   // after the strip's other built-ins
+  return b;
+})();
 /* #116 the Audio recorder core plugin (stock 1.13.7 "audio-recorder": ribbon lucide-mic "Start/stop recording",
    commands audio-recorder:start / :stop, Recording YYYYMMDDHHmmss in the attachment folder, embed at the cursor).
    ON by default (#139, operator 2026-11-16: absent core-plugins.json key => on, an explicit false is respected); exposed in app.internalPlugins (config["audio-recorder"]); the on/off persists
@@ -10117,7 +10876,7 @@ let AREC = null;
     btn.id = "arribbonbtn";
     btn.title = "Start/stop recording";
     btn.setAttribute("aria-label", "Start/stop recording");
-    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>';
+    btn.innerHTML = lucideSvg("mic");
     btn.hidden = true;
     btn.addEventListener("click", () => { if (st.rec) stop(); else start(); });
     rb.appendChild(btn);
@@ -10224,6 +10983,7 @@ let AREC = null;
     plugin, stop,
     on: () => st.on, recording: () => !!st.rec,
     // census [arec:on=|rec=|busy=|saved=|last=|denied=|tok=|mr=|err=] + [ribbon:audio@x,y] [arind@x,y]
+    /*#census-fn*/
     tok() {
       const esc = s => String(s).replace(/[[\]|@\s]/g, "_");
       const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2); };
@@ -10280,7 +11040,7 @@ var DN = null;   // var: the census (dnTok) may run before this line
       btn.id = "dnribbonbtn";
       btn.title = "Open today's daily note";
       btn.setAttribute("aria-label", "Open today's daily note");
-      btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
+      btn.innerHTML = lucideSvg("calendar");
       btn.hidden = true;
       btn.addEventListener("click", () => { dnOpenToday("ribbon").catch(e => console.error("[daily-notes] ribbon:", e)); });
       rb.appendChild(btn);
@@ -10356,6 +11116,14 @@ var DN = null;   // var: the census (dnTok) may run before this line
 function dnOn() { return !!(DN && DN.plugin.enabled && DN.plugin._loaded); }
 function frOn() { return !!(typeof FR !== "undefined" && FR && FR.on()); }   // goal fh098: File recovery core plugin on (ui/filerec.js)
 function calOn() { return !!(typeof CAL !== "undefined" && CAL && CAL.on()); }   // goal cal-core: Calendar core plugin on (ui/calendar.js)
+function tplOn() { return !!(typeof TPL !== "undefined" && TPL && TPL.on()); }   // goal tpl-ui: Templates core plugin on (ui/templates.js)
+/* goal defaults-off: the Templates core switch alone (core-plugins.json "templates", OFF on a fresh vault) — stock hides
+   its "Insert current date / time" while the plugin is off; the community Templater running does not hide them */
+function tplCoreOn() { return !!(typeof TPL !== "undefined" && TPL && TPL.plugin && TPL.plugin.enabled && TPL.plugin._loaded); }
+/* goal tpl-ui: a note THIS app just created through a user action (new note, folder menu, link click, quick switcher,
+   Daily notes open) -> the Templates trigger, which does nothing unless the user turned it on (ui/templates.js onCreated).
+   Never called for files the watcher / a sync client / git brought in, nor for the Daily notes autorun. */
+async function tplCreated(name) { if (tplOn()) { try { await TPL.onCreated(name); } catch (e) { console.error("[templates] trigger:", e); } } }
 /* the effective settings, read as obsidian-daily-notes-interface reads instance.options (format || default, trimmed
    folder / template); a folder / template is vault-relative ("/Daily/" = "Daily", "Templates/Daily.md" = the note
    "Templates/Daily") */
@@ -10408,7 +11176,7 @@ async function dnOpenToday(via) {
     }
     const r = await createNote(name, body);   // O_EXCL: "exists" = someone made it meanwhile -> open it, untouched
     if (r === "err") return null;
-    if (r === "ok") DN.st.created++;
+    if (r === "ok") { DN.st.created++; if (via !== "autorun") await tplCreated(name); }   // goal tpl-ui: the Templates trigger (user opens only)
   }
   await rowOpen(name);
   DN.st.opens++; DN.st.last = name;
@@ -10436,6 +11204,7 @@ async function dnStep(dir) {   // -1 previous / +1 next existing daily note
   updateTitle();
   return best[1];
 }
+/*#census-fn*/
 function dnTok() {
   if (!DN) return "";
   const esc = s => String(s).replace(/[[\]|@]/g, "_");
@@ -10528,7 +11297,9 @@ async function openPdf(path, ev, how) {   // how: undefined = by the event (plai
   await leaf.setViewState({ type: "pdf", state: { file: path }, active: true });
   return leaf;
 }
-function pdfvTok() {           // issue #44: [pdfrow:] explorer PDF rows, [pdfv:] the PDF view on screen
+// issue #44: [pdfrow:] explorer PDF rows, [pdfv:] the PDF view on screen
+/*#census-fn*/
+function pdfvTok() {
   const esc = s => String(s).replace(/[[\]|@]/g, "_"), vis = e => !!e && e.getClientRects().length > 0;
   const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2); };
   let t = "";
@@ -10599,7 +11370,9 @@ async function openImage(path, ev, how) {   // how: as openPdf — undefined = b
   await leaf.setViewState({ type: "image", state: { file: path }, active: true });
   return leaf;
 }
-function imgvTok() {           // issue #102: [imgrow:] explorer image rows, [imgv:] the image view on screen
+// issue #102: [imgrow:] explorer image rows, [imgv:] the image view on screen
+/*#census-fn*/
+function imgvTok() {
   const esc = s => String(s).replace(/[[\]|@]/g, "_"), vis = e => !!e && e.getClientRects().length > 0;
   const c = e => { const r = e.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2); };
   let t = "";
@@ -10711,7 +11484,9 @@ function exActRow() {
   for (const r of document.querySelectorAll("#tree .trow.file")) if (r.dataset.file === p) return r;
   return null;
 }
-function audvTok() {           // issue #140: [audv:<path>|<state>|x,y,w,h|rs,ns,err] the audio view on screen (state: the embed's st, c2p, idle, miss)
+// issue #140: [audv:<path>|<state>|x,y,w,h|rs,ns,err] the audio view on screen (state: the embed's st, c2p, idle, miss)
+/*#census-fn*/
+function audvTok() {
   const esc = s => String(s).replace(/[[\]|@]/g, "_"), vis = e => !!e && e.getClientRects().length > 0;
   let v = null;
   try { v = PLG && PLG.app.workspace.getLeavesOfType("audio").map(l => l.view).find(x => x && vis(x.containerEl)) || null; } catch (_) {}
@@ -10726,78 +11501,33 @@ function audvTok() {           // issue #140: [audv:<path>|<state>|x,y,w,h|rs,ns
   const all = [...document.querySelectorAll("audio")].slice(0, 4).map(x => x.readyState + "." + x.networkState + "." + (x.paused ? "p" : "P") + (x.isConnected ? "" : "d")).join(";");
   return " [audv:" + esc(v.path) + "|" + st + "|" + [b.x, b.y, b.width, b.height].map(Math.round).join(",") + "|" + m + "|all=" + all + "]";
 }
-/* goal canvas-core: "Create new canvas" (command) and "New canvas" (explorer menus). The file is made
-   through canvas_io create (O_EXCL: an existing name is never overwritten — the next free
-   "Untitled N.canvas" is taken instead), holds an empty JSON Canvas document, and opens in a canvas tab.
-   `folder` = vault-relative folder ("" = the vault root). Off (view type unregistered) -> nothing created. */
+/* goal canvas-core: "Create new canvas" (command) and "New canvas" (explorer menus). CVR-B-128: canvas_io new picks
+   the first free "Untitled.canvas", "Untitled 1.canvas", ... and claims it O_EXCL in one call — a taken name (or
+   one made by another writer meanwhile) is skipped, never overwritten. The file holds an empty JSON Canvas
+   document and opens in a canvas tab. `folder` = vault-relative folder ("" = the vault root). Off (view type
+   unregistered) -> nothing created. */
 async function cmdNewCanvas(folder) {
   if (!state) return null;
   if (!CANVAS || !CANVAS.isRegistered()) { say("Canvas is turned off (Settings › Core plugins)", "canvas"); return null; }
-  const dir = folder ? String(folder).replace(/\/+$/, "") + "/" : "";
+  const dir = folder ? String(folder).replace(/\/+$/, "") : "";
   const body = CANVAS.model.serializeCanvas({ nodes: [], edges: [] });
-  for (let i = 0; i < 100; i++) {
-    const p = dir + "Untitled" + (i ? " " + i : "") + ".canvas";
-    try { await inv("canvas_io", { op: "create", path: p, data: body }); }
-    catch (e) { if (/EEXIST/.test(String(e && e.message || e))) continue; say(String(e && e.message || e), "canvas"); return null; }
-    await refreshTree();
-    /* goal cvf-create CVR-A-002: the new board takes the CURRENT tab (the active note / board goes), unless that
-       tab is pinned. The leaf shim opens a typed view beside its tab, so the old tab is saved first and closed
-       after the board is up. CVR-A-005: then its header title is focused and selected for a rename. */
-    const g = fg(), t0 = g && g.active >= 0 ? g.tabs[g.active] : null;
-    if (t0 && !t0.pinned) { try { await flushSave(g); } catch (_) {} }
-    const leaf = await openCanvas(p);
-    if (t0 && !t0.pinned && leaf) {
-      const i = g.tabs.indexOf(t0);
-      if (i >= 0 && g.tabs[g.active] !== t0) { try { await closeTab(g, i, "user-close", "canvas-new", true); } catch (e) { console.error("[canvas] replace tab:", e); } }
-    }
-    try { const v = leaf && leaf.view; if (v && v.editTitle) v.editTitle(); } catch (_) {}
-    return p;
+  let p;
+  try { p = await inv("canvas_io", { op: "new", path: dir, data: body }); }
+  catch (e) { say(String(e && e.message || e), "canvas"); return null; }
+  if (typeof p !== "string" || !p) return null;
+  await refreshTree();
+  /* goal cvf-create CVR-A-002: the new board takes the CURRENT tab (the active note / board goes), unless that
+     tab is pinned. The leaf shim opens a typed view beside its tab, so the old tab is saved first and closed
+     after the board is up. CVR-A-005: then its header title is focused and selected for a rename. */
+  const g = fg(), t0 = g && g.active >= 0 ? g.tabs[g.active] : null;
+  if (t0 && !t0.pinned) { try { await flushSave(g); } catch (_) {} }
+  const leaf = await openCanvas(p);
+  if (t0 && !t0.pinned && leaf) {
+    const i = g.tabs.indexOf(t0);
+    if (i >= 0 && g.tabs[g.active] !== t0) { try { await closeTab(g, i, "user-close", "canvas-new", true); } catch (e) { console.error("[canvas] replace tab:", e); } }
   }
-  say("Could not find a free name for the new canvas", "canvas");
-  return null;
-}
-function canvasFileMenu(e, p) {             // right-click a .canvas row in the explorer (CVR-A-083: the file menu, six groups)
-  if (treeMultiMenu(e, p)) return;          // FR-ENTRY-04: a multi selection has its own menu
-  e.preventDefault();
-  e.stopPropagation();
-  closeMenu();
-  const m = document.createElement("div");
-  m.className = "ctxmenu";
-  const { item, sep } = bmMenuItems(m);
-  const here = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
-  item(I18N.m("Open in new tab"),    () => openCanvas(p));
-  item(I18N.m("Open to the right"),  () => openCanvas(p, "split"));
-  item(I18N.m("Open in new window"), null, "Single-window app: there is no second window to open into");
-  sep();
-  item(I18N.m("Make a copy"), () => cvCopy(p));
-  const mv = document.createElement("div");
-  mv.textContent = "Move file to...";
-  m.appendChild(mv);
-  mv.onmousedown = ev => ev.stopPropagation();
-  mv.onclick = async () => {                // the menu stays open and becomes the folder list (the note menu's in-place picker)
-    let fl = [];
-    try { fl = await inv("list_folders"); } catch (_) { fl = []; }
-    m.innerHTML = "";
-    if (here) item(I18N.m("(vault root)"), () => cvMoveTo(p, ""));
-    for (const f of fl) if (f !== here) item(f, () => cvMoveTo(p, f));
-    if (!m.children.length) item(I18N.m("(no other folder)"), null, "The vault has no other folder");
-    clampMenu(m);                        // re-clamp NOW: updateTitle() below must publish [mg:]/[mgy:] of the PLACED list
-    setTimeout(() => { clampMenu(m); updateTitle(); }, 0);   // late layout (fonts/async rows) re-clamps AND re-publishes
-    updateTitle();
-  };
-  item(bmHasPath(p) ? "Remove bookmark" : "Bookmark", () => toggleBmPath(p));   // issue #31 (D3): stock's {type:"file",path} item
-  sep();
-  item(I18N.m("Copy path"), () => fopsCopyPaths([p]));   // #579: clip_set_text
-  sep();
-  if (frOn()) item(I18N.m("Open version history"), () => { closeMenu(); FR.open(p); });   // WIRED: goal fh098, the File recovery modal for this canvas (snapshots are taken of Markdown only, stock A1)
-  sep();
-  item(I18N.m("Open in default app"), null, "Missing subsystem: a file-path opener — open_external takes a URL, not a vault path");
-  item(I18N.m("Show in system explorer"), null, "Missing subsystem: a file-manager handler");
-  sep();
-  item(I18N.m("Rename..."), () => { if (!exRenStart("canvas", p)) cvRename(p); });   // issue #101 / CVR-A-085: inline in the row (cv-vault CV-147's prompt only if the row is not painted)
-  item(I18N.m("Delete"), () => cvDelete(p));       // cv-vault CV-148
-  m.dataset.mt = "canvas:" + p.replace(/[|\]]/g, "");
-  placeMenu(m, e.clientX, e.clientY);
+  try { const v = leaf && leaf.view; if (v && v.editTitle) v.editTitle(); } catch (_) {}
+  return p;
 }
 /* CVR-A-083 Make a copy: "<name> 1.canvas" (the next free number) beside the original, the same bytes,
    created O_EXCL through canvas_io, then opened. */
@@ -11140,6 +11870,7 @@ if (document.body) cvEmbObs.observe(document.body, { childList: true, subtree: t
 else document.addEventListener("DOMContentLoaded", () => cvEmbObs.observe(document.body, { childList: true, subtree: true }));
 /* census [cvemb:<path>@x,y|r=<rects>|p=<paths>|txt=<chars>] — the first painted canvas embed of the focused note view */
 /* census [gfl:gg@<group id>=<a>><b>;...] — the links the focused global graph draws, by node name (up to 80) */
+/*#census-fn*/
 function cvGflTok() {
   const g = state && fg(), t = g && g.active >= 0 ? g.tabs[g.active] : null;
   if (!t || t.kind !== "gg" || !g.graphOn || !g.graphLinks) return "";
@@ -11147,6 +11878,7 @@ function cvGflTok() {
   if (L.length > 80) return " [gfl:gg@" + g.id + "=" + L.length + "]";
   return " [gfl:gg@" + g.id + "=" + L.map(([a, b]) => String(a).replace(/[[\];>|]/g, "_") + ">" + String(b).replace(/[[\];>|]/g, "_")).join(";") + "]";
 }
+/*#census-fn*/
 function cvEmbTok() {
   const g = state && fg();
   if (!g || !g.preview) return "";
@@ -11194,6 +11926,7 @@ async function cvTrash(p) {
 }
 /* goal cvf-filecards: [cvfact:tree=<the explorer's active row: note path .md | board path | ->|bl=<status-bar backlinks text | ->]
    emitted whether or not a board is on screen (a note's status-bar count is read through it too). */
+/*#census-fn*/
 function cvfactTok(esc) {
   try {
     const ar = document.querySelector("#tree .trow.active");
@@ -11207,6 +11940,7 @@ function cvfactTok(esc) {
    for the first canvas view on screen [cv:<path>|n=<nodes>|e=<edges>|err=0|1|dirty=0|1|saves=<n>|on=0|1],
    [cvn:<id>@x,y,w,h|...] its painted node rects (client px, at most 16), [cvadd:x,y] its "+ Text" button
    and [cvw:x,y,w,h] the board. A phase clicks and drags what it measured, never a literal. */
+/*#census-fn*/
 function canvasTok() {
   if (!CANVAS || !PLG) return "";
   const esc = s => String(s).replace(/[[\]|@]/g, "_");
@@ -11236,6 +11970,8 @@ function canvasTok() {
   const a = v.containerEl.querySelector(".canvas-control.mod-add-text");
   if (vis(a)) t += " [cvadd:" + c(a) + "]";
   if (vis(v.canvas.wrapperEl)) t += " [cvw:" + rc(v.canvas.wrapperEl) + "]";
+  // CVR-B-128 / CVR-A-040: the usage hint of an empty, editable board, while it shows
+  if (vis(v.canvas.hintEl)) t += " [cvhint:canvas-empty-hint@" + rc(v.canvas.hintEl) + "]";
   // cv-history tokens: [cvh:u=<undo depth>|r=<redo depth>] once the board has a history, [cvundo:x,y] [cvredo:x,y] its
   // control buttons, [cvhsel:<id>,...] the selected cards in selection order (at most 16)
   const hs = window.CanvasHistory ? window.CanvasHistory.state(v.canvas) : null;
@@ -11314,6 +12050,7 @@ async function createNoteInDir(dir) {
   let name = (dir ? dir + "/" : "") + "Untitled", r = await createNote(name);
   for (let i = 1; r === "exists" && i < 100; i++) { name = (dir ? dir + "/" : "") + "Untitled " + i; r = await createNote(name); }
   if (r !== "ok") return;
+  await tplCreated(name);   // goal tpl-ui: the Templates trigger (folder templates)
   await refreshTree();
   g.tabs.push(mkTab(name));
   g.active = g.tabs.length - 1;
@@ -11321,27 +12058,31 @@ async function createNoteInDir(dir) {
 }
 function explorerCreateItems(item, f) {
   const dir = String(f || "").replace(/^\/+|\/+$/g, "");
-  item(I18N.m("New note"), () => createNoteInDir(dir));
-  item(I18N.m("New folder"), () => { $("fnew").hidden = false; $("fname").value = dir ? dir + "/" : ""; $("fname").focus(); });
-  if (CANVAS && CANVAS.isRegistered()) item(I18N.m("New canvas"), () => cmdNewCanvas(dir));   // #579: the menu is there without Canvas too
-  item(I18N.m("New base"), null, "Missing subsystem: bases (.base files) are not implemented");
+  item(I18N.m("New note"), () => createNoteInDir(dir), null, "newNote");
+  item(I18N.m("New folder"), () => { $("fnew").hidden = false; $("fname").value = dir ? dir + "/" : ""; $("fname").focus(); }, null, "newFolder");
+  if (CANVAS && CANVAS.isRegistered()) item(I18N.m("New canvas"), () => cmdNewCanvas(dir), null, "newCanvas");   // #579: the menu is there without Canvas too
+  if (basesOn()) item(I18N.m("New base"), () => { cmdNewBase(dir).catch(e => console.error("[bases] new:", e)); }, null, "newBase");   // goal bases-p2 BASES-UI-3: right after New canvas
+  else item(I18N.m("New base"), null, BS_OFF(), "newBase");
 }
 function folderMenuFull(item, sep, f) {
   const dir = String(f || "").replace(/^\/+|\/+$/g, "");
   explorerCreateItems(item, f);
   sep();
-  item(I18N.m("Make a copy"), null, "Missing subsystem: no folder copy command in the backend");
-  item(I18N.m("Move folder to..."), () => openMoveManyModal([dir]));   // #579: composed from the per-file moves (fopsMove)
-  item(I18N.m("Search in folder"), null, "Missing subsystem: the search pane has no path: scope from a menu");
+  item(I18N.m("Make a copy"), null, "Missing subsystem: no folder copy command in the backend", "makeCopy");
+  item(I18N.m("Move folder to..."), () => openMoveManyModal([dir]), null, "moveFolderTo");   // #579: composed from the per-file moves (fopsMove)
+  item(I18N.m("Search in folder"), null, "Missing subsystem: the search pane has no path: scope from a menu", "searchInFolder");
   sep();
-  if (bmTree.some(r => r.folder && r.name === dir)) item(I18N.m("Remove bookmark"), async () => { await inv("toggle_bookmark", { name: dir, folder: true }).catch(err => say(String(err && err.message || err), "fops")); await refreshBm(); });
-  else item(I18N.m("Bookmark"), () => fopsBookmark([dir]));   // #579: a folder item (stock {"type":"folder","path"})
-  item(I18N.m("Copy path"), () => fopsCopyPaths([dir]));   // #579: clip_set_text
+  if (bmTree.some(r => r.folder && r.name === dir)) item(I18N.m("Remove bookmark"), async () => { await inv("toggle_bookmark", { name: dir, folder: true }).catch(err => say(String(err && err.message || err), "fops")); await refreshBm(); }, null, "removeBookmark");
+  else item(I18N.m("Bookmark"), () => fopsBookmark([dir]), null, "bookmark");   // #579: a folder item (stock {"type":"folder","path"})
+  item(I18N.m("Copy path"), () => fopsCopyPaths([dir]), null, "copyPath");   // #579: clip_set_text
   sep();
-  item(I18N.m("Show in system explorer"), null, "Missing subsystem: a file-manager handler");
+  item(I18N.m("Show in system explorer"), () => fmShell("file_reveal", dir), null, "showInSystemExplorer");   // #611: file_reveal (the folder in the file manager)
   sep();
-  item(I18N.m("Rename..."), () => fopsRename(dir));        // #579
-  item(I18N.m("Delete"), () => fopsAskDelete([dir]));      // #579: one confirmation, files to .trash, emptied folders removed
+  // goal tpl-parity (PARITY 2.2): Templater's folder entry, its own group before Rename / Delete: the picker, then
+  // "<folder>/Untitled.md" from the picked template
+  if (tplOn()) { item(I18N.tk("tpl-menu-create", "Create new note from template"), () => { TPL.createFromTemplate(null, dir).catch(e => console.error("[templater] folder menu:", e)); }, null, "newNoteFromTemplate"); sep(); }
+  item(I18N.m("Rename..."), () => fopsRename(dir), null, "rename");        // #579
+  item(I18N.m("Delete"), () => fopsAskDelete([dir]), null, "delete");      // #579: one confirmation, files to .trash, emptied folders removed; #611: danger
 }
 function treePaneMenu(e) {                 // right-click empty space in the file explorer: root creation + plugin items
   e.preventDefault();
@@ -11365,7 +12106,7 @@ function folderMenu(e, f) {                 // right-click an explorer folder ro
   m.className = "ctxmenu";
   const { item, sep } = bmMenuItems(m);
   if (CV_FOLDERMENU_FULL) folderMenuFull(item, sep, f);
-  else item(I18N.m("New canvas"), () => cmdNewCanvas(f));
+  else item(I18N.m("New canvas"), () => cmdNewCanvas(f), null, "newCanvas");
   m.dataset.mt = "folder:" + String(f).replace(/[|\]]/g, "");
   if (PMENU && PMENU.folderMenu) PMENU.folderMenu(m, f);   // plug-val: workspace "file-menu" rows for the TFolder, after a rule
   placeMenu(m, e.clientX, e.clientY);
@@ -11425,6 +12166,11 @@ function edTask() {
   if (!g || !t || t.kind || t.mode === "reading") return;
   const s = Ed.sel(g);
   if (s) Ed.toggleCheck(g, s);
+}
+// #614: Split right / Split down need a tab to duplicate — false on the empty "New tab" leaf
+function splitOk() {
+  const g = state && fg();
+  return !!(g && g.active >= 0 && g.tabs[g.active]);
 }
 // listtoggle R1/R3: the note tab in an editing mode (LP or Source — the op is
 // text-only, R5 [Q15]); reading view is excluded [Q14]. Both the palette filter
@@ -11664,10 +12410,30 @@ const MQ_DARK = matchMedia("(prefers-color-scheme: dark)");
    that actually MOVED when the desktop moved, in both directions. Caveat recorded
    there and true here: WebKitGTK never reports no-preference, so "light" also
    means "nothing is configured" — which is why the STORED choice, not the media
-   query, is what a user's decision is kept in. */
-const systemTheme = () => (MQ_DARK.matches ? "dark" : "light");
+   query, is what a user's decision is kept in.
+   #643: on Linux that query sees the desktop's dark/light switch (the xdg portal color-scheme
+   GNOME/KDE publish) only when the GTK3 in use maps it (3.24.52 does, older ones may not), so the
+   backend reads the portal itself
+   (src-tauri/src/oscolor.rs) and hands its answer over — window.__OS_SCHEME at document
+   start, the os-color-scheme event live. That answer outranks the query; with no answer
+   ("" — no portal, macOS, Windows) the query decides, and there it does follow the OS. */
+/* COLORSCHEME-BEGIN (#643; src-tauri/tests/colorsync.rs evaluates this block in JavaScriptCore)
+   themePrefOf: the stored "theme" -> the Settings ▸ Base color scheme state. "dark"/"light" are
+   explicit choices; "system", absent or anything else = adapt.
+   resolveScheme: the mode that gets painted. An explicit choice is never overridden by the OS. */
+function themePrefOf(stored) { return stored === "dark" || stored === "light" ? stored : "system"; }
+function osSchemeOf(v) { return v === "dark" || v === "light" ? v : null; }
+function resolveScheme(pref, os, mqDark) {
+  if (pref === "dark" || pref === "light") return pref;
+  const o = osSchemeOf(os);
+  return o || (mqDark ? "dark" : "light");
+}
+/* COLORSCHEME-END */
+let osScheme = osSchemeOf(window.__OS_SCHEME);   // the backend's OS answer (null = none: the query decides)
+const systemTheme = () => resolveScheme("system", osScheme, MQ_DARK.matches);
 let themeMode = "dark";                    // "dark" | "light" — replaced at boot
 let themeStored = false;                   // a user chose: the system stops deciding
+let themePref = "system";                  // #643: "system" | "dark" | "light" — the Base color scheme row
 /* #59 x #84 winFocus: window-focus marker body.window-focused (stock 1.13.7 paints tabs with
    --tab-text-color-focused(-active) in a focused window, --tab-text-color(-active) in a blurred one). App-owned name:
    Obsidian's body.is-focused would also switch on theme rules keyed to it (AnuPpuccin recolours the active title).
@@ -11702,20 +12468,44 @@ function applyTheme(t) {
 function chooseTheme(t) {
   pspan("theme_switch", { to: t === "light" ? "light" : "dark" }, () => {   // perfhunt: choice -> repaint
     applyTheme(t);
-    themeStored = true;
+    themeStored = true; themePref = themeMode; bcsLabel();
     inv("set_theme", { theme: themeMode }).catch(() => {});
   });
 }
 function cmdToggleTheme() { chooseTheme(themeMode === "dark" ? "light" : "dark"); }
+/* #643: the Settings ▸ Base color scheme pick. "system" = Adapt to system: forget the
+   explicit choice (stored as "system", read back as no choice) and paint what the OS says
+   NOW; "dark"/"light" = the same explicit choice Ctrl+P makes. Every window follows
+   (main.rs set_theme emits theme-pref). */
+function setThemePref(p) {
+  p = themePrefOf(p);
+  if (p !== "system") return chooseTheme(p);
+  themePref = "system"; themeStored = false;
+  applyTheme(systemTheme());
+  inv("set_theme", { theme: "system" }).catch(() => {});
+}
 /* LIVE system change, documented behaviour: the desktop flipping light<->dark
    moves the app ONLY while the user has made no choice of their own. Once they
    have chosen, their choice outranks the desktop until they change it — the
    stored value is never silently overwritten by a system event. */
+function onSystemScheme() { if (!themeStored) applyTheme(systemTheme()); }
 if (MQ_DARK.addEventListener) {
-  MQ_DARK.addEventListener("change", () => { if (!themeStored) applyTheme(systemTheme()); });
+  MQ_DARK.addEventListener("change", onSystemScheme);
 } else if (MQ_DARK.addListener) {          // older WebKit spelling
-  MQ_DARK.addListener(() => { if (!themeStored) applyTheme(systemTheme()); });
+  MQ_DARK.addListener(onSystemScheme);
 }
+/* #643: the backend's OS answer (oscolor.rs: the Linux portal's SettingChanged), every window */
+let osEvents = 0, prefEvents = 0;          // live events seen: bootTheme's snapshots never overwrite a newer one
+TAURI.event.listen("os-color-scheme", e => { osEvents++; osScheme = osSchemeOf(e.payload); onSystemScheme(); });
+/* #643: a pick in ANOTHER window's Settings (or Ctrl+P there) — this window follows it */
+TAURI.event.listen("theme-pref", e => {
+  prefEvents++;
+  const p = themePrefOf(e.payload);
+  if (p === themePref && (p === "system" || themeMode === p)) return;
+  themePref = p; themeStored = p !== "system";
+  applyTheme(p === "system" ? systemTheme() : p);
+  bcsLabel();
+});
 /* BOOT ORDER, and why it is this way: the system signal is SYNCHRONOUS, the
    stored choice is an IPC round trip. So paint the system default first (the root
    attribute exists before webkit's first frame — no flash of the wrong theme on
@@ -11754,8 +12544,13 @@ function codeAdvance() {
 if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", () => codeAdvance());
 async function bootTheme() {
   applyTheme(systemTheme());
-  const st = await inv("get_theme").catch(() => null);
-  if (st === "dark" || st === "light") { themeStored = true; applyTheme(st); }
+  const os0 = osEvents, pref0 = prefEvents;
+  const [st, os] = await Promise.all([inv("get_theme").catch(() => null), inv("os_color_scheme").catch(() => "")]);
+  /* #643: the snapshots catch a change made between the init script and the listeners; an EVENT
+     received while they were in flight is newer than either reply (PR #654 review), so it wins. */
+  if (osEvents === os0) osScheme = osSchemeOf(os) || osScheme;
+  if (prefEvents === pref0) themePref = themePrefOf(st);
+  if (themePref !== "system") { themeStored = true; applyTheme(themePref); } else applyTheme(systemTheme());
   codeAdvance();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => codeAdvance());
 }
@@ -11823,7 +12618,7 @@ const dlgContainer = (wrap, box) => {
   const sync = () => wrap.classList.toggle("modal-container", !box.hidden);
   sync(); new MutationObserver(sync).observe(box, { attributes: true, attributeFilter: ["hidden"] });
 };
-for (const id of ["picker", "ulbox", "delbox"]) if ($(id)) dlgContainer($(id), $(id));
+for (const id of ["picker", "ulbox", "delbox", "pdfbox"]) if ($(id)) dlgContainer($(id), $(id));
 if ($("rnbox") && $("rnbox").parentElement) dlgContainer($("rnbox").parentElement, $("rnbox"));
 /* themeone item 6 (R5 causes 3+4): THE ACTIVE THEME'S IDENTITY, ON THE ROOT.
    The graph caches its five tokens (palette(), below) and repaints on a root
@@ -12064,6 +12859,7 @@ async function loadVaultCss() {
   } catch { vaultSnips = []; vaultSnipsOn = []; }
   for (const l of vaultSnipsOn) await snipInject(l);
   codeAdvance();                     // #372: the theme / snippets may set the code face or size
+  gfFontRedraw();                    // #603: Default graph labels follow the interface face the theme / snippets set
   armCssReload();
   if (state) updateTitle();
 }
@@ -12225,6 +13021,7 @@ window.addEventListener("wheel", e => {
    focused leaf or ->@<centre x,y of the focused pane's content or ->] — the
    phase asserts the MEASURED size, not our belief, and wheels at the PAINTED
    centre (note body or graph canvas), never a literal */
+/*#census-fn*/
 function qfsTok() {
   const g = typeof fg === "function" ? fg() : null;
   const el = g && (vkShown(g.lp) ? g.lp : vkShown(g.preview) ? g.preview : null);
@@ -12289,6 +13086,7 @@ function fontApply() {
     }
   }
   codeAdvance();                     // #372: a monospace override changes the face to measure
+  gfFontRedraw();                    // #603: Default graph labels follow the interface font
 }
 async function fontLoad() {          // vault entry / switch (REQ-11)
   fontVal = { interface: "", text: "", monospace: "" };
@@ -12315,6 +13113,7 @@ function fontRowValue(kind) {        // REQ-2
   const n = fontNames(fontVal[kind]);
   return n.length === 0 ? "" : n.length === 1 ? n[0] : n.length + " fonts";
 }
+/* BESPOKE glyphs (not Lucide): the 16-grid font-picker glyphs */
 const FSVG = {
   back: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>',
   del: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5"/></svg>',
@@ -12582,6 +13381,7 @@ function accPickKey(e) {             // the picker owns the keyboard while open 
 /* census. [acc:<computed --accent-h>,<-s>,<-l>|<body inline h,s,l or ->] always;
    [sacc:<swatch cx>,<cy>,<value>,<reset cx>,<reset cy>,<reset disabled 1|0>,<control text>,<tag:type>]
    while the row is built; [cpk:<sv l,t,w,h>,<hue l,t,w,h>] while the picker is open. */
+/*#census-fn*/
 function accTok() {
   const cs = getComputedStyle(document.body), bs = document.body.style;
   const g = (s, p) => s.getPropertyValue(p).replace(/[\s[\]|,]/g, "");
@@ -12589,6 +13389,7 @@ function accTok() {
   return " [acc:" + ["--accent-h", "--accent-s", "--accent-l"].map(p => g(cs, p)).join(",") + "|" +
          (inl.some(Boolean) ? inl.join(",") : "-") + "]";
 }
+/*#census-fn*/
 function accSetTok() {
   const i = $("sacc");
   if (!i || !i.isConnected) return "";
@@ -12617,6 +13418,7 @@ function ffirst(el) {
   }
   return "-";
 }
+/*#census-fn*/
 function fontsTok() {
   const g = typeof fg === "function" ? fg() : null;
   const el = g && (vkShown(g.lp) ? g.lp : vkShown(g.preview) ? g.preview : null);
@@ -12632,6 +13434,7 @@ function fontsTok() {
    for the slider, and on the chooser [fch:<kind>,<n selected>,<back cx,cy>,
    <search cx,cy>] + [fcd:<name>@<cx>,<cy>|…] (first 6 visible candidates,
    typed row prefixed "*") + [fsl:<name>@<delete cx>,<cy>,<grip cx>|…]. */
+/*#census-fn*/
 function fontSetTok() {
   const R = e => e.getBoundingClientRect();
   const cx = b => Math.round(b.left + b.width / 2), cy = b => Math.round(b.top + b.height / 2);
@@ -12675,6 +13478,7 @@ const ucPush = (name, text, cause) => {
    [uc:<depth>/<rescued>]. A driver that triggers a removal asserts the rescue
    in the same read as [tg:], and a reviewer can see at a glance that nothing
    was silently dropped. */
+/*#census-fn*/
 function ucTok() {
   const r = closedTabs.filter(e => e.text != null).length;
   return " [uc:" + closedTabs.length + "/" + r + "]";
@@ -12773,7 +13577,8 @@ const CMDS = [
   ["audio-recorder:start",     "Audio recorder: Start recording audio", [],                     () => {} /* #295: wired by the Audio recorder block (no page-global start) */, () => !!(AREC && AREC.on() && !AREC.recording())],
   ["audio-recorder:stop",      "Audio recorder: Stop recording audio",  [],                     () => AREC && AREC.stop(), () => !!(AREC && AREC.on() && AREC.recording())],
   ["canvas:new-file",          "Canvas: Create new canvas",           [],                       () => cmdNewCanvas(cvNewCanvasFolder()), CV_PALETTE_HIDE_OFF ? () => !!(CANVAS && CANVAS.isRegistered()) : null],
-  ["excalidraw:new-file",      "Excalidraw: Create new drawing",     [],                       () => cmdNewExcal(), excalOn],   // goal excal-core: offered only while the core view serves
+  ["excalidraw:new-file",      "Excalidraw: Create new drawing",     [],                       () => cmdNewExcal(), excalOn],
+  ["bases:new-file",           "Bases: Create new base",             [],                       () => cmdNewBase(), () => basesOn()],   // goal bases-p2 BASES-UI-1: no default hotkey, offered only while Bases is on   // goal excal-core: offered only while the core view serves
   // excal-ux B3: "Bookmark..." for the active tab (stock's Add bookmark modal, the tab menu's "Bookmark the active tab..."): a
   // note, a drawing note, a plain drawing / canvas / image / PDF / audio file (by path) or the global graph
   ["bookmarks:bookmark-current-view", "Bookmarks: Bookmark...",       [],                       () => openBmAdd(null), bmCmdOn],
@@ -12806,7 +13611,9 @@ const CMDS = [
   ["app:go-forward",           "Navigate forward",                    ["ctrl+alt+arrowright", "alt+arrowright"], () => histGo(1)],
   ["workspace:new-tab",        "New tab",                             ["ctrl+t"],               cmdNewTab],
   ["app:open-help",            "Open help",                           ["f1"],                   () => window.open("https://github.com/jpzk/opensidian#readme")],
-  ["editor:open-link-in-new-leaf", "Open link under cursor in new tab", ["ctrl+enter"],         async () => { const n = linkAtCaret(); if (!n) return; const g = fg(); await flushSave(g); g.tabs.push(mkTab(n)); g.active = g.tabs.length - 1; await loadActive(g); }],
+  // #699: the new tab opens IMMEDIATELY RIGHT of the source tab, focused — stock 1.13.7 black-box (harness
+  // recon ctrlenterstock, S6: [Start*|Alpha] -> [Start|Beta*|Alpha]); it was appended at the end
+  ["editor:open-link-in-new-leaf", "Open link under cursor in new tab", ["ctrl+enter"],         async () => { const n = linkAtCaret(); if (!n) return; await openNewTab(n); }],
   ["editor:open-link-in-new-split", "Open link under cursor to the right", ["ctrl+alt+enter"], async () => { const n = linkAtCaret(); if (n) await splitWith(fg(), "row", mkTab(n)); }],
   ["switcher:open",            "Open quick switcher",                 ["ctrl+o"],               () => cmdQuickSwitch()],
   ["workspace:edit-file-title","Rename file",                         ["f2"],                   cmdRename],
@@ -12833,15 +13640,30 @@ const CMDS = [
   ["properties:open",          "Properties view: Show all properties", [],                     () => cmdShowProps()],
   // goal insdate REQ-1/REQ-13: Obsidian's names, NO default chord; hidden where
   // Obsidian hides them (reading view, graph, no note — REQ-10..12).
-  ["templates:insert-current-date", "Templates: Insert current date", [],                     () => edInsertNow("date"), edInsertable],
-  ["templates:insert-current-time", "Templates: Insert current time", [],                     () => edInsertNow("time"), edInsertable],
+  ["templates:insert-current-date", "Templates: Insert current date", [],                     () => edInsertNow("date"), () => tplCoreOn() && edInsertable()],
+  ["templates:insert-current-time", "Templates: Insert current time", [],                     () => edInsertNow("time"), () => tplCoreOn() && edInsertable()],
+  // goal tpl-ui + tpl-parity (PARITY 1.1 / 1.3, Templater 2.26.0 palette): its 4 commands under its own name
+  // ("Templater: ..."), no default hotkeys, ALL offered without an editor (insert opens the picker; replace / jump
+  // then show "Templater error: Active editor is null, can't overwrite content"). Our ids stay (hotkeys.json /
+  // harness). Hidden while the core plugin is off or the community Templater runs in the vault (coreOff below).
+  ["templates:insert-template", "Templater: Open insert template modal", [],                  () => TPL && TPL.insertTemplate(), tplOn],
+  ["templates:replace-in-file-templater", "Templater: Replace templates in the active file", [], () => TPL && TPL.replaceInFile(), tplOn],
+  ["templates:jump-to-next-cursor-location", "Templater: Jump to next cursor location", [],   () => TPL && TPL.jumpToNextCursor(), tplOn],
+  ["templates:create-new-note-from-template", "Templater: Create new note from template", [],   () => TPL && TPL.createFromTemplate(), tplOn],
   ["editor:toggle-comments",   "Toggle comment",                      ["ctrl+/"],               () => edWrap("%%", "comment")],
   ["editor:toggle-italics",    "Toggle italic",                       ["ctrl+i"],               () => edWrap("*")],
   ["markdown:toggle-preview",  "Toggle reading view",                 ["ctrl+e"],               () => cmdToggleMode(), mdActive],   // graphhdr REQ-14: Obsidian offers it only on a markdown view
   ["editor:toggle-source",     "Toggle Live Preview/Source mode",     [],                       () => cmdToggleSource()],
+  // fold-heading RECON R5: the four documented fold commands, no default chord (assignable in Hotkeys).
+  // Headings only (lists are not foldable here); hidden while Settings > Editor > Fold heading is off.
+  ["editor:fold-all",          "Fold all headings and lists",         [],                       () => cmdFold("all"), hfCmdOn],
+  ["editor:unfold-all",        "Unfold all headings and lists",       [],                       () => cmdFold("none"), hfCmdOn],
+  ["editor:fold-more",         "Fold more",                           [],                       () => cmdFold("more"), hfCmdCaret],
+  ["editor:fold-less",         "Fold less",                           [],                       () => cmdFold("less"), hfCmdCaret],
   ["workspace:undo-close-pane","Undo close tab",                      ["ctrl+shift+t"],         async () => { await undoCloseTab(); }],
-  ["workspace:split-vertical", "Split right",                         [],                       () => splitGroup(fg(), "row", fg().active)],
-  ["workspace:split-horizontal","Split down",                         [],                       () => splitGroup(fg(), "col", fg().active)],
+  // #614: hidden from the palette on an empty tab (when = splitOk) and inert there — a bound chord skips `when`, so run checks too
+  ["workspace:split-vertical", "Split right",                         [],                       () => splitOk() && splitGroup(fg(), "row", fg().active), splitOk],
+  ["workspace:split-horizontal","Split down",                         [],                       () => splitOk() && splitGroup(fg(), "col", fg().active), splitOk],
   ["app:toggle-left-sidebar",  "Toggle left sidebar",                 [],                       cmdToggleSide],
   ["app:toggle-right-sidebar", "Toggle right sidebar",                [],                       () => cmdToggleRight()],
   ["app:switch-vault",         "Switch vault",                        [],                       showPicker],
@@ -12866,6 +13688,21 @@ for (const c of CMDS) if (c.id === "daily-notes" || c.id.startsWith("daily-notes
 for (const c of CMDS) if (c.id.startsWith("file-recovery:")) c.coreOff = () => !frOn();   // goal fh098: same rule for File recovery
 for (const c of CMDS) if (c.id.startsWith("excalidraw:")) c.coreOff = () => !excalOn();   // goal excal-core: same rule for the Excalidraw core plugin
 for (const c of CMDS) if (c.id.startsWith("calendar-core:")) c.coreOff = () => !calOn();   // goal cal-core: same rule for the Calendar
+for (const c of CMDS) if (c.id.startsWith("templates:")) c.coreOff = c.id.startsWith("templates:insert-current-") ? () => !tplCoreOn() : () => !tplOn();   // goal tpl-ui: same rule for Templates; goal defaults-off: insert current date / time follow the core switch
+for (const c of CMDS) if (c.id.startsWith("bases:")) c.coreOff = () => !basesOn();   // goal defaults-off: same rule for Bases (off on a fresh vault)
+/* goal tpl-parity (PARITY 5.3): Templater's template hotkeys — one "Templater: Insert <path>" command per template
+   listed in its settings (ui/templates.js regHotkeys), bindable in Settings › Hotkeys like any registry row; the set
+   is replaced as a whole on every change, offered only while the core plugin is on */
+function tplHotkeyCmds(list) {
+  for (let i = CMDS.length - 1; i >= 0; i--) if (CMDS[i].tplHk) CMDS.splice(i, 1);
+  for (const x of (list || []).slice(0, 200)) {
+    if (!x || typeof x.id !== "string" || CMDS.some(c => c.id === x.id)) continue;
+    const c = cmdRow(x.id, String(x.name), [], x.run, tplOn);
+    c.tplHk = true; c.coreOff = () => !tplOn();
+    CMDS.push(c);
+  }
+  try { hkRebuild(); } catch (_) {}
+}
 let hkUser = {};                            // id -> [chords] overrides ([] = removed default)
 let keymap = {};                            // chord -> cmd (rebuilt from CMDS + hkUser)
 const hkChords = c => hkUser[c.id] || c.def;
@@ -12977,6 +13814,7 @@ function cmdPalette() {
    consented link rewrite are renameThenAsk's (R24.3), the same tail the inline
    title uses, then tabs/hist/mru follow the name */
 async function applyRename(old, nn) {   // post-rename bookkeeping (F2 / cmdRename, the R34 title rename, and R24.6's drag-move)
+  hfMove(old, nn);                      // fold-heading: the folded headings follow the note
   if (PLGNM) try { PLGNM(old, nn); } catch (e) { console.error("[plugin] noteMoved:", e); }   // cv-journeys: before the tree refresh repaints a board
   for (const h of groups()) for (const tb of h.tabs) {
     if (tb.kind) continue;
@@ -13159,6 +13997,7 @@ $("stab-files").onclick = () => setPane("files");
 $("collapsebtn").onclick = cmdToggleSide;
 $("stab-search").onclick = () => setPane("search");
 $("stab-bm").onclick = () => setPane("bm");
+$("stab-agent").onclick = () => setPane("agent");   // agent-core
 $("sinput").oninput = () => {              // debounce 60ms (was 150: sized for the disk-walking search; the index answers in ~1ms, the DOM for ~400 hits in a few ms)
   if (searchT0 < 0) searchT0 = perf.now();  // perf: first keystroke of this query
   otel.cancel(searchSp);                    // R18: a keystroke before the last one painted supersedes it
@@ -13169,6 +14008,7 @@ $("sclear").onclick = () => {
   $("sinput").value = ""; clearTimeout(searchT); runSearch(); $("sinput").focus();
 };
 $("newbtn").onclick = cmdNewNote;
+$("fesortbtn").onclick = e => feSortMenu(e);   // #626: the explorer header sort menu
 $("fecabtn").onclick = () => feCollapseAll();   // collapseall R3/R4: explorer header, 5th slot
 $("bmcabtn").onclick = () => bmCollapseAll();   // collapseall R3/R4: bookmarks header, 3rd of 4
 $("bmaddbtn").onclick = () => openBmAdd(null);  // bmcollbtn: header icon 1 = "Bookmark the active tab...", top level preselected (bmactive modal)
@@ -13253,6 +14093,7 @@ function gcParse(o) {              // settings object (graph.json / local option
   st.groups = Array.isArray(o.colorGroups) ? o.colorGroups.filter(r => r && typeof r === "object")
     .map(r => ({ query: typeof r.query === "string" ? r.query : "", rgb: r.color && Number.isInteger(r.color.rgb) ? r.color.rgb & 0xffffff : 0 })) : [];
   st.d = { arrow: o.showArrow === true };   // Display (GC22-GC25)
+  st.font = gfFontOk(o.opensidianGraphFont) ? o.opensidianGraphFont : "";   // #603: read from graph.json only (vault-wide); "" = Default
   for (const [k, jk, , lo, hi, , def] of GC_DROWS) { const x = o[jk]; st.d[k] = typeof x === "number" && isFinite(x) ? Math.min(hi, Math.max(lo, x)) : def; }
   for (const [k, , , ck] of GC_SECS) st.cs[k] = o[ck] !== false;   // every section collapsed by default (R§5 L0)
   for (const [k, jk, , lo, hi, , def] of GF_ROWS) {
@@ -13260,6 +14101,51 @@ function gcParse(o) {              // settings object (graph.json / local option
     st.v[k] = typeof x === "number" && isFinite(x) ? Math.min(hi, Math.max(lo, x)) : def;
   }
   return st;
+}
+/* #603: the graph's label font. graph.json opensidianGraphFont (ONE value per vault, both the global
+   and the local graph; written by gfSave only, never into workspace.json or a bookmark). "" = Default
+   = the interface font exactly as the body resolves it (Appearance override, else the theme's
+   --font-interface), so an interface-font or theme change re-styles the labels. The stored name is
+   checked by the backend (graph_font_ok: letters, digits, space - _ . , only, <= 200 chars) and
+   checked AGAIN here before it reaches ctx.font: anything outside that charset makes it "" (Default),
+   and the survivor is wrapped in "…" — no name can close its string or add a size/style. */
+const GF_FONT_RE = /^[\p{Alphabetic}\p{N} ._,-]{0,200}$/u;   // = Rust char::is_alphanumeric + the four, counted in code points
+const gfFontOk = n => typeof n === "string" && GF_FONT_RE.test(n);
+function gfFontFam(v, iface) {     // ctx.font family list: the chosen face first, the interface stack behind it
+  const base = String(iface || "").replace(/[;{}<>()[\]\\\u0000-\u001f\u007f]/g, "").trim() || "sans-serif";
+  const f = gfFontOk(v) ? v.replace(/\s+/g, " ").trim() : "";
+  return f ? '"' + f + '", ' + base : base;
+}
+var gfLfKey = null, gfLf = "12px sans-serif";   // var: fontApply may repaint before this line has run (no TDZ)
+function gfLabelFont() {           // per frame: cached on everything the answer depends on
+  const cur = gfCfg && gfCfg.vault === vaultPath;
+  if (!cur && vaultPath && !gfLoading) gfLoad().then(gfFontRedraw, () => {});   // a local graph opened before any global one
+  const v = cur ? gfCfg.font : "", ds = document.documentElement.dataset;
+  const key = v + "|" + (ds.theme || "") + "|" + (ds.vtheme || "") + "|" + document.body.style.getPropertyValue("--font-interface-override");
+  if (key !== gfLfKey) { gfLfKey = key; gfLf = "12px " + gfFontFam(v, getComputedStyle(document.body).fontFamily); }
+  return gfLf;
+}
+function gfFontOpts(g) {           // the card's Font list = "Default" + the Appearance font chooser's list (fontFams), no own enumeration
+  const sel = g.gfp && g.gfp.querySelector(".gf-font"); if (!sel) return;
+  if (!fontFams) {
+    if (!gfFontOpts.busy) gfFontOpts.busy = inv("font_families").then(r => { fontFams = r; }, () => { fontFams = ["Inter", "Source Code Pro"]; })
+      .then(() => { gfFontOpts.busy = null; for (const x of groups()) if (x.gfp) gfFontOpts(x); });
+  }
+  const cur = gfCfg && gfCfg.vault === vaultPath ? gfCfg.font : "";
+  const names = (fontFams || []).filter(gfFontOk);
+  if (cur && !names.includes(cur)) names.unshift(cur);   // a stored face this machine does not list still shows as chosen
+  const sig = names.join("\n");   // a language switch re-renders "Default" through data-i18n (I18N.apply)
+  if (g.gfFontSig !== sig) {         // rebuilt only when the list changes: a re-sync never closes an open dropdown
+    g.gfFontSig = sig; sel.textContent = "";
+    const d = document.createElement("option"); d.value = ""; d.dataset.i18n = "ui-graph-font-default"; d.textContent = chT("ui-graph-font-default", "Default");
+    sel.appendChild(d);
+    for (const n of names) { const o = document.createElement("option"); o.value = n; o.textContent = n; o.style.fontFamily = fontCss(n) || "inherit"; sel.appendChild(o); }
+  }
+  if (sel.value !== cur) sel.value = cur;
+}
+function gfFontRedraw() {          // the font changed (card, Appearance, file reread): every open graph repaints, cards re-sync
+  gfLfKey = null;
+  for (const g of groups()) { if (g.graphRedraw) g.graphRedraw(); if (g.gfp) gfSync(g); }
 }
 // gfCfg = the vault's graph.json as last read/written, keyed by vault so a switch rereads it
 let gfCfg = null, gfSaveT = null, gfPatch = {};
@@ -13342,6 +14228,9 @@ const gfFmt = (r, x) => r[7] ? x.toFixed(r[7]) : String(Math.round(x));
 const GF_ICON = { reset: svgIcon("lucide-rotate-ccw"), close: svgIcon("lucide-x"), gear: svgIcon("lucide-settings"), chev: svgIcon("right-triangle") };
 const gcSlider = (k, label, lo, hi, step, cls) => '<div class="setting-item mod-slider' + (cls ? " " + cls : "") + '" data-k="' + k + '"><div class="setting-item-name">' + label + '</div>' +
   '<div class="gf-ctl"><span class="slider-value"></span><input class="slider" type="range" min="' + lo + '" max="' + hi + '" step="' + step + '"></div></div>';
+// #603: Display ▸ Font. The options are filled by gfFontOpts (textContent/value, never markup)
+const gcFontRow = () => '<div class="setting-item mod-dropdown" data-k="font"><div class="setting-item-name" data-i18n="ui-graph-font">' + chT("ui-graph-font", "Font") + '</div>' +
+  '<div class="gf-ctl"><select class="sctl dropdown live gf-font" data-i18n-aria-label="ui-graph-font"></select></div></div>';
 const gcToggle = (k, label, cls) => '<div class="setting-item mod-toggle' + (cls ? " " + cls : "") + '" data-k="' + k + '"><div class="setting-item-name">' + label + '</div>' +
   '<div class="checkbox-container" role="switch" tabindex="0"></div></div>';
 function gfPanel(g) {              // built once per group, lives in .content beside the canvas; gcBind points it at a scope
@@ -13354,7 +14243,7 @@ function gfPanel(g) {              // built once per group, lives in .content be
             GC_LTOG.map(r => gcToggle(r[0], r[2], "gc-local")).join("") +
             GC_FTOG.map(r => gcToggle(r[0], r[1], r[3])).join(""),
     groups: '<div class="gc-groups"></div><div class="graph-color-button-container"><button class="mod-cta gc-newgroup">New group</button></div>',
-    display: gcToggle("showArrow", "Arrows") + GC_DROWS.map(r => gcSlider(r[0], r[2], r[3], r[4], r[5])).join("") +
+    display: gcToggle("showArrow", "Arrows") + GC_DROWS.map(r => gcSlider(r[0], r[2], r[3], r[4], r[5])).join("") + gcFontRow() +
              '<div class="setting-item gc-animate"><div class="setting-item-control"><button class="gc-animate-btn">Animate</button></div></div>',
     forces: GF_ROWS.map(r => gcSlider(r[0], r[2], r[3], r[4], r[5])).join(""),
   };
@@ -13391,6 +14280,7 @@ function gfPanel(g) {              // built once per group, lives in .content be
     s.st.groups = []; patch.colorGroups = [];   // R§3.9: reset removes every colour group
     s.st.d = Object.assign({}, GC_DDEF); patch.showArrow = false;   // R§4.6 (D9): arrows off, fade 0, node 1, link 1
     for (const r of GC_DROWS) patch[r[1]] = r[6];
+    if (s.kind === "gg" && s.st.font) { s.st.font = ""; patch.opensidianGraphFont = ""; queueMicrotask(gfFontRedraw); }   // #603: global reset -> Default (a local reset leaves the vault-wide font alone)
     if (s.kind === "lg") {
       s.t.depth = 1; s.t.inc = true; s.t.out = true; s.t.inter = false;
       Object.assign(patch, { localJumps: 1, localBacklinks: true, localForelinks: true, localInterlinks: false });
@@ -13433,6 +14323,17 @@ function gfPanel(g) {              // built once per group, lives in .content be
     };
     box.onclick = flip;
     box.onkeydown = e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } };
+  }
+  { // #603 Font: one value per vault, so the global AND the local card write graph.json directly
+    // (gfSave, not s.save: no bookmark write-back, no copy in the local tab's workspace.json options)
+    const sel = q(".gf-font");
+    sel.setAttribute("aria-label", chT("ui-graph-font", "Font"));   // accessible name = the visible label (I18N.apply keeps it live)
+    sel.onchange = async () => {
+      const v = gfFontOk(sel.value) ? sel.value : "";
+      const st = await gfLoad(); st.font = v;
+      gfSave({ opensidianGraphFont: v });
+      gfFontRedraw(); updateTitle();
+    };
   }
   q(".gc-animate-btn").onclick = () => { if (g.graphAnimate) g.graphAnimate(); };   // GC26: timelapse, not persisted
   { // local Depth (R§5.1/5.2): integer 1..5, re-filters the neighbourhood live
@@ -13591,6 +14492,7 @@ function gfSync(g) {               // controls + readouts <- the live sim's F (a
     row.querySelector(".slider-value").textContent = gfFmt(r, s.st.d[r[0]]);
   }
   p.querySelector('[data-k="showArrow"] .checkbox-container').classList.toggle("is-enabled", !!s.st.d.arrow);
+  gfFontOpts(g);                     // #603: the vault-wide Font, same in both cards
   for (const [k] of GC_FTOG) p.querySelector('[data-k="' + k + '"] .checkbox-container').classList.toggle("is-enabled", !!s.st.f[k]);
   if (s.kind === "lg") {
     const row = p.querySelector('[data-k="depth"]');
@@ -13605,6 +14507,7 @@ function gfSync(g) {               // controls + readouts <- the live sim's F (a
    heads filter/groups/display/forces, local toggles inc/out); [<p>s:<k>@x0,x1,y,<readout>|...]
    every visible slider's track ends, centre y, the readout shown; [<p>c:f,g,d,F] the four
    section collapse bits; [<p>t:inc=1,out=0] local toggle states. All window px. */
+/*#census-fn*/
 function gfTok(g, pre = "gf") {
   const p = g && g.gfp, s = g && g.gcScope;
   if (!p || p.hidden || !s || !g.gfF) return "";
@@ -13651,6 +14554,7 @@ function gfTok(g, pre = "gf") {
 /* graphctx GC4-GC11 census: [gfn:<kind>@<group id>=<n>:<name>^<node kind>,...|...] the DRAWN node
    set of every graph leaf, names sorted (kind 0 note, 1 unresolved, 2 tag, 3 attachment, ^c<i> = first
    matching colour group i). Names only up to 60 nodes; a larger graph publishes the count. */
+/*#census-fn*/
 function gfnTok() {
   const out = [], eo = [];
   for (const h of groups()) {
@@ -13668,6 +14572,7 @@ function gfnTok() {
    the Open-graph-settings button (.graph-controls .mod-open) of EVERY graph leaf, read off the live DOM: o/c = card open/closed,
    x..h = the button's painted box (0 while the open card hides it), the glyph hash runs over its svg children in order
    (tag + d, or tag + cx/cy/r...) so the harness can compare it with stock 1.13.7's lucide-settings without trusting our class. */
+/*#census-fn*/
 function gfiTok() {
   const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, "0"); };
   const rgb = c => (c.match(/[\d.]+/g) || []).slice(0, c.startsWith("rgba") ? 4 : 3).join("."), out = [];
@@ -13684,6 +14589,7 @@ function gfiTok() {
   }
   return out.length ? " [gfi:" + out.join("|") + "]" : "";
 }
+/*#census-fn*/
 function gcnTok() {
   const vis = e => !!e && e.getClientRects().length > 0, out = [];
   for (const h of groups()) {
@@ -14427,7 +15333,7 @@ async function startGraph(g, cfg) {
     if (glr && eArr.length < gr.edges.length * EPE) eArr = new Float32Array(gr.edges.length * EPE + 800);
     if (hov >= 0) { edgePass(false, P.edge, 0.12); edgePass(true, P.hi, 1); }
     else edgePass(true, P.edge, 1);
-    ctx.textAlign = "center"; ctx.font = "12px sans-serif";
+    ctx.textAlign = "center"; ctx.font = "12px sans-serif"; ctx.font = gfLabelFont();   // #603: an unparsable family leaves the fallback set
     const cn = cfg.center();          // M8: center node larger + accent (R7.1)
     const groups = new Map();         // key -> { col, a, res, dr, idx: [] }
     const GS = g.gcScope ? g.gcScope.st.groups : null;   // graphctx GC19: p.col = first matching colour group (graph_view)
@@ -15045,6 +15951,7 @@ function showPicker() {
 // #577: a row = name + "~"-shortened path (full path in li.dataset.path and the tooltip), an
 // "open in new window" button and a "⋮" row-menu button. Click / Enter opens; right-click,
 // the Menu key or Shift+F10 opens the row menu; F2 renames; Up/Down walk the visible rows.
+/* BESPOKE glyphs (not Lucide): the 16-grid intro-screen row glyphs */
 const P_NEWWIN_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="9" height="9" rx="1.5"/><path d="M5 5V3.5A1.5 1.5 0 0 1 6.5 2h6A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H11"/></svg>';
 const P_MORE_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="8" cy="3.5" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="8" cy="12.5" r="1.4"/></svg>';
 let recentGen = 0;
@@ -15113,23 +16020,24 @@ function pRowMenu(li, btn, x, y) {
   const p = li.dataset.path, nm = vaultName(p);
   const m = document.createElement("div");
   m.id = "p-menu"; m.setAttribute("role", "menu"); m.setAttribute("aria-label", I18N.t("intro-menu-aria", { name: nm }));
-  const item = (id, key, fn) => {
+  const item = (id, key, fn, icon) => {
     const b = document.createElement("button");
     b.type = "button"; b.setAttribute("role", "menuitem"); b.tabIndex = -1; b.dataset.act = id;
+    if (icon) b.appendChild(menuIconEl(icon));
     const t = document.createElement("span"); t.textContent = I18N.t("intro-m-" + id); b.appendChild(t);
     if (key) { const k = document.createElement("kbd"); k.textContent = key; b.appendChild(k); b.setAttribute("aria-keyshortcuts", key); }
     b.onclick = e => { e.stopPropagation(); pMenuClose(id !== "rename"); fn(); };
     m.appendChild(b);
   };
   const sep = () => { const s = document.createElement("div"); s.className = "p-msep"; s.setAttribute("role", "separator"); m.appendChild(s); };
-  item("open", "Enter", () => openVault(p, true));
-  item("newwin", "", () => pOpenNew(p));
+  item("open", "Enter", () => openVault(p, true), "openInNewTab");
+  item("newwin", "", () => pOpenNew(p), "openNewWindow");
   sep();
-  item("reveal", "", () => pReveal(p));
-  item("copy", "", () => pCopy(p));
+  item("reveal", "", () => pReveal(p), "revealFileInNavigation");
+  item("copy", "", () => pCopy(p), "copyPath");
   sep();
-  item("rename", "F2", () => pRename(li));
-  item("forget", "", () => pForget(li));
+  item("rename", "F2", () => pRename(li), "rename");
+  item("forget", "", () => pForget(li), "delete");
   m.addEventListener("keydown", e => {
     const its = [...m.querySelectorAll('[role="menuitem"]')], i = its.indexOf(document.activeElement);
     if (e.key === "ArrowDown") its[(i + 1) % its.length].focus();
@@ -15414,9 +16322,11 @@ async function enterVault() {
   // vaultbleed: entered ONCE per process — there is no previous vault to tear
   // down (the session-replace path died with the in-process switch).
   if (state) throw new Error("enterVault: this process already has a vault");
-  $("vswitch").innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>' + vaultName(vaultPath);
+  $("vswitch").innerHTML = lucideSvg("folder") + vaultName(vaultPath);
   bmFolds = new Set();               // collapseall: folds are per vault (R6)
   await lsLoad();                    // treefold: this vault's persisted folds, before the first tree render
+  await fhRead();                    // goal fold-heading R4: app.json foldHeading BEFORE the first editor mounts (its arrows follow it)
+  await vimRead();                   // #657: app.json vimMode BEFORE the first editor mounts (a vault saved with vimMode:true opens in vim)
   bootStep();                        // #281: each boot stage below restarts the reveal's stall window
   feCaFlag = "E"; bmCaFlag = "C";    // collapseall Q5: the empty-pane label flags start where Obsidian's do
   // R28.7: read the layout BEFORE the first render. renderLayout -> updateTitle
@@ -15463,6 +16373,7 @@ async function enterVault() {
   // at reveal::FALLBACK if this line is never reached (a throw above, a stalled webview).
   // ftree-fast: ui/boot.js already asked for the map at page start (the cover above hid the boot);
   // this call is the backstop when that early call never reached the backend.
+  bootDone = true; updateTitle();   // t2fix-boot: [boot:1] = the census now describes the booted workspace
   inv("boot_reveal").catch(() => {});
   // goal update-check: the automatic update check, ONLY armed here (a timer; never awaited, nothing
   // below waits on it). The vault is on screen and usable before it is even asked.
@@ -15475,6 +16386,8 @@ async function enterVault() {
   if (FR) { try { await FR.boot(); } catch (e) { console.error("[file-recovery] boot:", e); } }
   // goal cal-core: the Calendar core plugin reads this vault's record (on/off + options; none = off)
   if (CAL) { try { await CAL.boot(); } catch (e) { console.error("[calendar] boot:", e); } }
+  // goal tpl-ui: the Templates core plugin reads core-plugins.json + templates.json + its app-side trigger record
+  if (typeof TPL !== "undefined" && TPL) { try { await TPL.boot(); } catch (e) { console.error("[templates] boot:", e); } }
   // plugin-loader: enabled community plugins load once the vault is on screen (after the boot
   // mark), unawaited. Restricted mode (the default) = one plugins_state call, no plugin code.
   if (window.__osPluginHost && __osPluginHost.boot) __osPluginHost.boot(vaultPath);
@@ -15495,6 +16408,7 @@ function setBase(t, written) {
 /* F1 probe: the focused tab holds bytes that are NOT on disk. A failed save
    must leave this token standing (setBase is skipped) — that is the whole
    difference between "retried next keystroke" and "silently discarded". */
+/*#census-fn*/
 function dirtyTok(buf) {
   const g = fg(), t = g && g.active >= 0 ? g.tabs[g.active] : null;
   return t && !t.kind && t.base !== undefined && buf !== t.base ? " [dirty:1]" : "";
@@ -15616,6 +16530,7 @@ async function dropTab(g, i, cause, via) {
 }
 let vcCount = 0;                               // census [vc:N] — events handled
 async function onVaultChanged(c) {
+  feTouch();                                 // #626: a change on disk can move rows under a time order
   vcCount++;
   blInvalidate(null);                        // pf-save: another process changed the vault -> status bars recount
   // tabclose: `gone` used to be one undifferentiated Set, so the log could not
@@ -15647,6 +16562,7 @@ async function onVaultChanged(c) {
     for (const h of dg) await EdSync.saveMerged(h, n);
   }
   if (CAL) CAL.touched([...c.modified, ...c.removed, ...(c.added || []), ...c.renamed.flat()]);   // goal cal-core: before refreshTree repaints it
+  if (BASES) BASES.vaultChanged(c).catch(e => console.error("[bases] vault-changed:", e));   // goal bases-p2: live re-query + D-5 reapply of an open .base (not awaited: the tree repaints meanwhile)
   await refreshTree();
   await refreshBm();
   for (const g of groups()) if (g.graphOn && g.graphRefresh) await g.graphRefresh();
@@ -15698,6 +16614,7 @@ $("sgear").addEventListener("blur", () => updateTitle());
 /* [sgear:<visible 0|1>|x,y,w,h|bar=x,y,w,h|nm=<name right edge>,<ell|fit>|f=<focused 0|1>] — the gear's
    painted rect, the vault bar's rect it must sit inside, where the vault name stops (must be <= the
    gear's left edge) and whether it is ellipsized, and DOM focus (the keyboard path). */
+/*#census-fn*/
 function sgearTok() {
   const g = $("sgear"), b = $("vbar"), n = $("vswitch");
   if (!g || !b || !n) return "";
@@ -15813,6 +16730,7 @@ function sfpEnd() {
    (Appearance ▸ Themes, themefs R5), and since themeone item 7 the ONLY theme
    control the pane publishes: the phase that proves the picker must CLICK its
    measured rect and assert the shown label without OCR. */
+/*#census-fn*/
 function svtTok() {
   const d = document.getElementById("svtheme");
   if (!d) return "";
@@ -15828,6 +16746,7 @@ function svtTok() {
    (A third token of this shape used to sit beside them for the palette
    dropdown; it went with the control in themeone item 7, and its name is not
    spelled here on purpose — C1 is checked by grepping this tree for it.) */
+/*#census-fn*/
 function ssnTok() {
   const d = document.getElementById("ssnips");
   if (!d) return "";
@@ -15854,6 +16773,7 @@ function ssnTok() {
                       (0 = no chip); the centre y is y+h/2
    All rounded getBoundingClientRect, i.e. viewport px == screen px for the
    gate's window at +0+0. */
+/*#census-fn*/
 function sgeoTok() {
   if (!settingsOpen) return "";
   const R = el => el ? el.getBoundingClientRect() : null;
@@ -15888,6 +16808,7 @@ function sgeoTok() {
    become "_". It is read off the DOM, not the model, so the phase sees exactly
    what the nav paints: which entries exist, which headings head them, and
    whether a heading (or a dangling separator) is left with nothing under it. */
+/*#census-fn*/
 function snavlTok() {
   if (!settingsOpen) return "";
   const n = $("snav");
@@ -15913,6 +16834,7 @@ document.addEventListener("focusin", () => { if (settingsOpen) updateTitle(); })
 /* [sqf:<centre x>,<centre y>,<on 1|0>] — the Quick font size toggle (Appearance
    ▸ Font, fontwheel REQ-1), published like [ssn:] so the phase clicks its
    measured rect and reads its drawn state. */
+/*#census-fn*/
 function sqfTok() {
   const d = document.getElementById("sqfs");
   if (!d || !d.isConnected) return "";
@@ -15920,6 +16842,7 @@ function sqfTok() {
   return " [sqf:" + Math.round(b.left + b.width / 2) + "," + Math.round(b.top + b.height / 2) + "," +
          (d.classList.contains("on") ? 1 : 0) + "]";
 }
+/*#census-fn*/
 function setTok() {
   if (!SMODEL) return "";
   const e = SMODEL.rows.reduce((n, r) => n + (r.enabled ? 1 : 0), 0);
@@ -15946,6 +16869,8 @@ async function openSettings() {
   }
   if (!SMODEL) await smodelPrefetch();   // cold open only (prefetched at boot)
   try { slbOn = !!(await inv("strict_line_breaks")); } catch (err) { slbOn = false; }   // goal/linebreak: disk is the truth
+  await fhRead();                                                                          // goal fold-heading: so is foldHeading (a hand edit applies here)
+  await vimRead();                                                                         // #657: and vimMode
   if (window.Props) try { const pm = String(await inv("props_mode")); if (pm !== Props.mode) { Props.mode = pm; Props.refresh(); } } catch (_) {}   // #119: so is propertiesInDocument
   settingsOpen = true; hkRec = null;
   closeModal();
@@ -16004,6 +16929,7 @@ function buildSettingsNav() {
     const d = document.createElement("div");
     d.className = "snavi vertical-tab-nav-item";   /* #328: stock nav item classes, so theme .vertical-tab-nav-item(.is-active) rules match */
     d.textContent = I18N.tk("snav-" + e.id, e.entry);
+    d.insertBefore(snavIconEl(e.id), d.firstChild);   /* #604: its icon (ui/icons.js SNAV_ICON), span.snavi-icon on the inline-start side */
     d.dataset.pane = e.id; d.tabIndex = 0;
     d.onclick = () => showSettingsPage(e.id);
     d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); showSettingsPage(e.id); } };
@@ -16163,6 +17089,7 @@ document.addEventListener("selectionchange", () => {
 document.addEventListener("mousedown", e => {
   if (e.target && e.target.closest && e.target.closest("#bmlist")) { buiSelMax = String(getSelection() || "").length; buiPress++; }
 }, true);
+/*#census-fn*/
 function buiTok() {
   const vis = e => !!e && e.getClientRects().length > 0, out = [];
   if (vis($("sbox"))) {
@@ -16196,6 +17123,7 @@ function buiTok() {
   cx("scx", $("sclose"), $("sbox"));
   return " [bui:" + out.join("|") + "]";
 }
+/*#census-fn*/
 function sactTok() {
   const k = Object.keys(sactN);
   return (k.length ? " [sact:" + k.map(a => a + ":" + sactN[a]).join(",") + "]" : "") +
@@ -16341,8 +17269,171 @@ function slbCtl() {
   d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") flip(ev); };
   return d;
 }
+/* ---- Editor ▸ Display ▸ Fold heading (goal fold-heading, RECON R4). The VAULT's
+   .obsidian/app.json "foldHeading", default ON (absent / not a bool = on; main.rs fold_heading_in).
+   Read at vault entry and on every settings open (a hand edit shows up there); the toggle writes
+   it by merge and flips Ed.setFoldHeading live: every mounted editor (split panes, background
+   tabs) swaps its fold compartment, and Reading views resync through Ed.onFoldHeading. Off = no
+   arrows and every fold shown; the record stays, so turning it back on restores the folds. */
+let fhOn = true;
+async function fhRead() {
+  try { fhOn = (await inv("fold_heading")) !== false; } catch (err) { fhOn = true; }
+  Ed.setFoldHeading(fhOn);
+}
+function fhCtl() {
+  const d = document.createElement("div");
+  d.className = "sctl toggle live" + (fhOn ? " on" : "");
+  d.id = "sfoldh";
+  d.tabIndex = 0;
+  d.setAttribute("role", "switch");
+  d.setAttribute("aria-checked", String(fhOn));
+  d.appendChild(document.createElement("i"));
+  let busy = false;   // PR #610 review: a second activation while the IPC is in flight is dropped, not collapsed into the first
+  const flip = async ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (busy) return;
+    busy = true;
+    const want = !fhOn;
+    try { await inv("set_fold_heading", { on: want }); }
+    catch (err) { say("Fold heading: " + String(err && err.message || err)); return; }
+    finally { busy = false; }
+    fhOn = want;
+    d.classList.toggle("on", fhOn); d.setAttribute("aria-checked", String(fhOn));
+    Ed.setFoldHeading(fhOn);
+    updateTitle();
+  };
+  d.onmousedown = ev => ev.stopPropagation();
+  d.onclick = flip;
+  d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") flip(ev); };
+  return d;
+}
+/* ---- Editor ▸ Advanced ▸ Vim key bindings (#657). The VAULT's .obsidian/app.json "vimMode", default
+   OFF (main.rs vim_mode). Read at vault entry (before the first editor mounts) and on every settings
+   open (a hand edit shows up there); the toggle writes it by merge and flips Ed.setVim live on every
+   mounted editor, no reload. */
+let vimOn = false;
+async function vimRead() {
+  try { vimOn = (await inv("vim_mode")) === true; } catch (err) { vimOn = false; }
+  Ed.setVim(vimOn);
+}
+function vimCtl() {
+  const d = document.createElement("div");
+  d.className = "sctl toggle live" + (vimOn ? " on" : "");
+  d.id = "svim";
+  d.tabIndex = 0;
+  d.setAttribute("role", "switch");
+  d.setAttribute("aria-checked", String(vimOn));
+  d.appendChild(document.createElement("i"));
+  let busy = false;   // as fhCtl (PR #610 review): a second activation while the IPC is in flight is dropped
+  const flip = async ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (busy) return;
+    busy = true;
+    const want = !vimOn;
+    if (want && !(await vimConfirm())) { busy = false; return; }   // ON is gated by the ":q!" question (stock RECON C1); OFF is instant
+    try { await inv("set_vim_mode", { on: want }); }
+    catch (err) { say(I18N.t("set-editor-vim-key-bindings") + ": " + String(err && err.message || err)); return; }
+    finally { busy = false; }
+    vimOn = want;
+    d.classList.toggle("on", vimOn); d.setAttribute("aria-checked", String(vimOn));
+    Ed.setVim(vimOn);
+    updateTitle();   // the census ([svim:] [vim:]) is the title: refresh it now, as fhCtl does
+  };
+  d.onmousedown = ev => ev.stopPropagation();
+  d.onclick = flip;
+  d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") flip(ev); };
+  return d;
+}
+/* #657 "Confirm entering Vim mode" (stock black box, RECON C1): turning Vim ON asks for the command that
+   quits Vim without saving. ":q!" (trimmed) -> resolves true; a wrong answer keeps the dialog open with a
+   notice and Vim off; Cancel / x / Escape / a click on the dim -> false. It sits over Settings and owns the
+   keyboard (window capture: Settings' own Escape never sees a key while it is open). */
+let vimConf = null;
+function vimConfirm() {
+  if (vimConf) return Promise.resolve(false);
+  const tx = (id, en) => I18N.tk(id, en);
+  return new Promise(res => {
+    const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+    const bg = el("div", "osvim-bg modal-container mod-dim");
+    const card = el("div", "osvim-modal modal"); card.id = "vimconf";
+    card.setAttribute("role", "dialog"); card.setAttribute("aria-modal", "true"); card.setAttribute("aria-labelledby", "vimconf-t");
+    const x = el("div", "modal-close-button osvim-x", "×"); x.setAttribute("role", "button"); x.tabIndex = 0;
+    x.setAttribute("aria-label", tx("vim-confirm-cancel", "Cancel"));
+    const t = el("div", "modal-title", tx("vim-confirm-title", "Confirm entering Vim mode")); t.id = "vimconf-t";
+    const c = el("div", "modal-content");
+    c.append(el("p", "mod-warning", tx("vim-confirm-warning", "Vim mode is for efficient text editing but can be quite counter-intuitive. If you're not familiar with Vim, this option might make it look like the editor has stopped working.")),
+             el("p", null, tx("vim-confirm-prompt", "To verify that you know your way around Vim, please enter the command to quit Vim without saving below:")));
+    const lab = el("label", "osvim-ans", tx("vim-confirm-answer", "Your answer"));
+    const inp = el("input", "osvim-input"); inp.type = "text"; inp.id = "vimconf-in"; inp.spellcheck = false; inp.autocomplete = "off";
+    inp.placeholder = tx("vim-confirm-placeholder", "Enter command...");
+    lab.htmlFor = inp.id;
+    const err = el("p", "osvim-err"); err.id = "vimconf-err"; err.setAttribute("role", "alert"); err.hidden = true;
+    inp.setAttribute("aria-describedby", err.id);
+    c.append(lab, inp, err);
+    const bs = el("div", "modal-button-container");
+    const yes = el("button", "mod-cta", tx("vim-confirm-enable", "Let me enable Vim")); yes.type = "button"; yes.id = "vimconf-yes";
+    const no = el("button", "mod-cancel", tx("vim-confirm-cancel", "Cancel")); no.type = "button"; no.id = "vimconf-no";
+    bs.append(yes, no);
+    card.append(x, t, c, bs);
+    bg.appendChild(card);
+    const prev = document.activeElement;
+    const close = ok => {
+      if (!vimConf) return;
+      vimConf = null;
+      removeEventListener("keydown", key, true);
+      bg.remove(); updateTitle();
+      if (prev && prev.isConnected && prev.focus) prev.focus();
+      res(ok);
+    };
+    const submit = () => {
+      if (inp.value.trim() === ":q!") return close(true);
+      const m = tx("vim-confirm-wrong", "Command is incorrect. Vim mode remains disabled to protect you.");
+      err.textContent = m; err.hidden = false; inp.setAttribute("aria-invalid", "true");   // persistent, inside the aria-modal dialog
+      say(m);   // stock parity: the transient notice as well
+      inp.focus(); inp.select();
+    };
+    const key = ev => {
+      ev.stopPropagation();
+      if (ev.key === "Escape") { ev.preventDefault(); close(false); }
+      else if (ev.key === "Enter" && !ev.isComposing && (ev.target === inp || ev.target === yes)) { ev.preventDefault(); submit(); }
+      else if ((ev.key === "Enter" || ev.key === " ") && ev.target === x) { ev.preventDefault(); close(false); }   // x.onkeydown never sees it (capture stops it)
+      else if (ev.key === "Tab") {
+        const f = [inp, yes, no, x], i = f.indexOf(document.activeElement);
+        ev.preventDefault(); f[(i < 0 ? 0 : i + (ev.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+      }
+    };
+    yes.onclick = submit; no.onclick = () => close(false); x.onclick = () => close(false);
+    inp.addEventListener("input", () => { if (!err.hidden) { err.hidden = true; inp.removeAttribute("aria-invalid"); } });
+    bg.addEventListener("mousedown", ev => { ev.stopPropagation(); if (ev.target === bg) { ev.preventDefault(); close(false); } });
+    vimConf = { close };
+    addEventListener("keydown", key, true);
+    document.body.appendChild(bg);
+    inp.focus();
+    updateTitle();
+  });
+}
+/* [vimconf:in@x,y|yes@x,y|no@x,y] while the confirm dialog is open (centres, so the harness vim phase types
+   into / clicks the measured rects); appended to Ed.vimTok's [vim:] token */
+/*#census-fn*/
+Ed.vimConfTok = () => {
+  const at = id => { const e = $(id); if (!e) return "-"; const r = e.getBoundingClientRect(); return Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2); };
+  /* [svim:<0|1>,<cx>,<cy>] while the Editor pane has built the toggle (like [slb:]) */
+  const sv = $("svim") ? " [svim:" + (vimOn ? 1 : 0) + "," + at("svim") + "]" : "";
+  if (!vimConf) return sv;
+  return sv + " [vimconf:in@" + at("vimconf-in") + "|yes@" + at("vimconf-yes") + "|no@" + at("vimconf-no") + "]";
+};
+/* editor.js Ed.vimGuard (ahead of vim): our [[ suggester's keys while it is open, and app hotkey chords */
+Ed.vimPopupKey = e => {
+  if (!acItems.length || !["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) return false;
+  const g = state && fg();
+  if (!g || !g.acEl || g.acEl.hidden) return false;
+  acKeydown(g, e);
+  return true;
+};
+Ed.vimAppChord = e => { const c = chordOf(e); return !!(c && keymap[c]); };
 /* [slb:<0|1>,<cx>,<cy>] — the toggle's state and centre while it is built
    (Editor pane open), so the smoke phase CLICKS its measured rect. */
+/*#census-fn*/
 function slbTok() {
   const d = document.getElementById("sslb");
   if (!d) return "";
@@ -16448,6 +17539,7 @@ if (!OS_MAC) { addEventListener("resize", wcSoon); addEventListener("focus", wcS
 // Asked at once: a maximize that does not change the size (a window already as big as the screen) fires no resize.
 if (!OS_MAC) TAURI.event.listen("win-state", () => wcApply()).catch(() => {});
 function wcLoad(v) { wcSet = v === "square" ? "square" : "round"; wcApply(); }   // vault entry (fontLoad)
+/*#census-fn*/
 function wcTok() {
   const m = (getComputedStyle(document.body).clipPath || "").match(/round\s+([\d.]+)px/);
   const b = x => x ? 1 : 0;
@@ -16492,6 +17584,73 @@ function wcCtl() {
   d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") open(ev); };
   return d;
 }
+/* ---- Appearance ▸ Base color scheme (#643). ~/.opensidian.json "theme" = "system" (Adapt to
+   system, also the never-chosen absent key) | "light" | "dark". Stock's three entries, in stock's
+   order; the pick applies at once in every window (setThemePref; main.rs set_theme emits
+   theme-pref). Ctrl+P "Toggle light/dark mode" is the same explicit choice and this row shows it.
+   Census [sbcs:<label>,x,y] while the pane shows it, like the other live dropdowns. */
+const BASE_SCHEMES = [["system", "Adapt to system"], ["light", "Light"], ["dark", "Dark"]];
+const baseSchemeLabel = p => {
+  const m = BASE_SCHEMES.find(x => x[0] === p) || BASE_SCHEMES[0];
+  return window.I18N ? I18N.tk("set-appearance-base-color-scheme-o-" + m[0], m[1]) : m[1];
+};
+function bcsLabel() { const d = document.getElementById("sbasescheme"); if (d) d.textContent = baseSchemeLabel(themePref); }
+/*#census-fn*/
+function bcsTok() {
+  const d = document.getElementById("sbasescheme");
+  if (!d || !d.getClientRects().length) return "";
+  const r = d.getBoundingClientRect();
+  return " [sbcs:" + d.textContent.replace(/[[\],|]/g, "") + "," + Math.round(r.left + r.width / 2) + "," + Math.round(r.top + r.height / 2) + "]";
+}
+function baseSchemeCtl() {
+  const d = document.createElement("div");
+  d.className = "sctl dropdown live";
+  d.id = "sbasescheme";
+  d.tabIndex = 0;
+  d.setAttribute("role", "button");
+  d.setAttribute("aria-haspopup", "menu");
+  d.textContent = baseSchemeLabel(themePref);
+  const open = ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    closeMenu();
+    const m = document.createElement("div");
+    m.className = "ctxmenu"; m.dataset.menu = "basescheme";
+    m.setAttribute("role", "menu");                        // the pRowMenu pattern: a real menu, keyboard-operable
+    const done = () => { closeMenu(); d.focus(); };
+    for (const [k] of BASE_SCHEMES) {
+      const it = document.createElement("div");
+      it.textContent = baseSchemeLabel(k);
+      it.setAttribute("role", "menuitemradio"); it.tabIndex = -1;
+      it.setAttribute("aria-checked", String(k === themePref));
+      it.onmousedown = e => e.stopPropagation();
+      it.onclick = e => {
+        e.stopPropagation(); done();
+        setThemePref(k);
+        d.textContent = baseSchemeLabel(themePref);
+        updateTitle();                     // census [sbcs:]/[themepref:] read the pick now
+      };
+      m.appendChild(it);
+    }
+    m.addEventListener("keydown", e => {
+      const its = [...m.querySelectorAll('[role="menuitemradio"]')], i = its.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") its[(i + 1) % its.length].focus();
+      else if (e.key === "ArrowUp") its[(i - 1 + its.length) % its.length].focus();
+      else if (e.key === "Home") its[0].focus();
+      else if (e.key === "End") its[its.length - 1].focus();
+      else if (e.key === "Escape" || e.key === "Tab") done();
+      else if ((e.key === " " || e.key === "Enter") && i >= 0) its[i].click();
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    });
+    const b = d.getBoundingClientRect();
+    placeMenu(m, Math.round(b.left), Math.round(b.bottom + 4));
+    if (ev.type === "keydown") (m.querySelector('[aria-checked="true"]') || m.firstChild).focus();
+  };
+  d.onmousedown = ev => ev.stopPropagation();
+  d.onclick = open;
+  d.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") open(ev); };
+  return d;
+}
 /* ---- Appearance ▸ Font ▸ Cursor style (#538, Opensidian-only, all platforms). The vault's
    .obsidian/appearance.json "opensidianCaretStyle" = 0..6, the DECSCUSR numbering (absent / unknown =
    0 Default, themefs::caret_style; written through set_font kind "caret", main.rs, one digit only).
@@ -16504,6 +17663,7 @@ let csSet = 0;                             // the vault's opensidianCaretStyle (
 const csLabel = n => window.I18N ? I18N.tk("set-appearance-cursor-style-o" + n, CS_MODES[n]) : CS_MODES[n];
 function csApply() { if (typeof Ed !== "undefined" && Ed.setCaretStyle) Ed.setCaretStyle(csSet); }
 function csLoad(v) { const n = /^[0-6]$/.test(String(v)) ? +v : 0; csSet = n; csApply(); }   // vault entry (fontLoad)
+/*#census-fn*/
 function csTok() {
   let out = typeof Ed !== "undefined" && Ed.cstTok ? Ed.cstTok() : "";
   const d = document.getElementById("scaretstyle");
@@ -16587,7 +17747,7 @@ function openLangMenu(anchor) {
     it.textContent = name;
     if (code === cur) {                           // an svg check, not a ✓ glyph: the ghicons census counts U+2713 as an emoji icon
       it.className = "langon";
-      const k = document.createElement("span"); k.className = "langchk"; k.innerHTML = GI_SVG('<path d="M3.5 8.5l3 3 6-7"/>');
+      const k = document.createElement("span"); k.className = "langchk"; k.innerHTML = GI_SVG('<path d="M3.5 8.5l3 3 6-7"/>');   // BESPOKE glyph (not Lucide), drawn for this app
       it.appendChild(k);
     }
     if (code !== "auto") it.lang = code;          // the right CJK glyphs for each name, whatever the page language
@@ -16608,6 +17768,7 @@ function openLangMenu(anchor) {
    [slangxy:<cx>,<cy>] the General > Language control's measured centre (a phase clicks it
    in any UI language, no OCR); while the language list is open, [langchk:<code>] = the
    row that carries the check mark (read off the DOM: the row holding .langchk) */
+/*#census-fn*/
 function langTok() {
   if (!window.I18N) return "";
   const c = document.getElementById("slang");
@@ -16627,13 +17788,13 @@ function langTok() {
 // COMPUTED direction of the focused pane's editor (follows the note, not the UI language).
 // Published on every refresh, not only while settings is open: a phase asserts the main
 // window's and the editor's direction with no modal on screen.
-CENSUS.push(() => {
+/*#census*/CENSUS.push(() => {
   let s = " [dir:" + (document.documentElement.dir === "rtl" ? "rtl" : "ltr") + "]";
   const ed = document.querySelector(".cm-editor.cm-focused") || document.querySelector("#main .pane.focused .cm-editor");
   if (ed) s += " [edir:" + getComputedStyle(ed).direction + "]";
   return s;
 });
-/* live switch: the settings modal is built once per open, so a language change rebuilds its
+/*#/census*//* live switch: the settings modal is built once per open, so a language change rebuilds its
    nav and the pane on screen (the menus, the palette and other modals build on open) */
 if (window.I18N) I18N.onChange(() => {
   const nav = $("snav");
@@ -16641,6 +17802,7 @@ if (window.I18N) I18N.onChange(() => {
   if (settingsOpen && SMODEL) { buildSettingsNav(); showSettingsPage(sPane); }
   stRetr();                       // #566: the status bar counts (static chrome: I18N.apply, data-i18n*)
   updateTitle();
+  if (treeSig) refreshTree();     // #626: the explorer name order follows the UI language's collation
 });
 function themeCtl() {
   const d = document.createElement("div");
@@ -16723,10 +17885,13 @@ function sctl(r) {                            // the control cell for one row, o
   if (r.key === "cssTheme") return themeCtl();            // themefs R5: Obsidian's Themes row, Obsidian's semantics
   if (r.key === "enabledCssSnippets") return snipCtl();   // themefs R3, same live-control rule
   if (r.key === "strictLineBreaks") return slbCtl();      // goal/linebreak REQ-1: Obsidian's Editor toggle
+  if (r.key === "foldHeading") return fhCtl();            // goal fold-heading R4: Editor > Fold heading, live on every view
+  if (r.key === "vimMode") return vimCtl();                // #657: Editor > Advanced > Vim key bindings, live on every view
   if (r.key === "propertiesInDocument") return propsModeCtl();   // #119: Obsidian's Editor dropdown, app.json propertiesInDocument
   if (r.key === "language") return langCtl();             // #220: General > Language, live switch (ui/i18n.js)
   if (r.key === "updateAuto") return updAutoCtl();        // goal update-check: General > Check for updates automatically
   if (r.key === "opensidianWindowCorners") return wcCtl();   // #439: Appearance > Window corners, Round / Edgy, applied live
+  if (r.key === "theme") return baseSchemeCtl();             // #643: Appearance > Base color scheme, Adapt to system / Light / Dark, live
   if (r.key === "opensidianCaretStyle") return csCtl();      // #538: Appearance > Font > Cursor style, the 7 DECSCUSR styles, applied live
   if (FONT_BY_KEY[r.key]) {                               // fontset REQ-1/2: chevron + live row value
     const d = document.createElement("div"); d.className = "sctl nav live";
@@ -16911,20 +18076,20 @@ function renderHk() {
     } else for (const ch of chs) {
       const k = document.createElement("span"); k.className = "hkkey" + (conf[ch] ? " conf" : "");
       k.textContent = chordLabel(ch);
-      const x = document.createElement("span"); x.className = "hkx"; x.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l10 10M13 3L3 13"/></svg>'; x.title = "Remove";
+      const x = document.createElement("span"); x.className = "hkx"; x.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l10 10M13 3L3 13"/></svg>'; x.title = "Remove";   // BESPOKE glyph (not Lucide), drawn for this app
       x.onclick = () => { hkSet(c, chs.filter(y => y !== ch)); renderHk(); };
       k.appendChild(x);
       keys.appendChild(k);
     }
-    const rs = document.createElement("button"); rs.className = "hkbtn hkrestore"; rs.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.5-3.6"/><path d="M3 2.5v3h3"/></svg>'; rs.title = "Restore default";
+    const rs = document.createElement("button"); rs.className = "hkbtn hkrestore"; rs.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 0 1.5-3.6"/><path d="M3 2.5v3h3"/></svg>'; rs.title = "Restore default";   // BESPOKE glyph (not Lucide), drawn for this app
     rs.style.visibility = c.id in hkUser ? "visible" : "hidden";
     rs.onclick = () => { delete hkUser[c.id]; hkSave(); renderHk(); };
-    const add = document.createElement("button"); add.className = "hkbtn hkadd"; add.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v6M5 8h6"/></svg>'; add.title = "Customize this command";
+    const add = document.createElement("button"); add.className = "hkbtn hkadd"; add.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5v6M5 8h6"/></svg>'; add.title = "Customize this command";   // BESPOKE glyph (not Lucide), drawn for this app
     add.onclick = () => { hkRec = hkRec === c.id ? null : c.id; renderHk(); };
     row.append(nm, keys, rs, add);
     list.appendChild(row);
   }
-  hkInfo = " [hk:" + rows.length + "]" + (hkRec ? " [hkrec:" + hkRec + "]" : "") + (confIds.size ? " [hkc:" + confIds.size + "]" : "");
+  hkInfo = /*#census*/" [hk:" + rows.length + "]" + (hkRec ? " [hkrec:" + hkRec + "]" : "") + (confIds.size ? " [hkc:" + confIds.size + "]" : "") + /*#/census*/"";
   updateTitle();
 }
 function hkKey(e) {                          // keyboard while settings is open
@@ -17002,7 +18167,7 @@ var wfA = null;               // gesture in flight: {dir, sx, sy, r, moved, seq}
    IPC resolves: pointerup ran, wfEnd set wfA = null, and THEN the await resumed and
    assigned wfA — a gesture nobody was holding. Every later pointermove, including
    the next drag's, then kept resizing with the DEAD gesture's direction and press
-   point: the west drag reported `[wfg:e:...+-1158,0]` (direction e, delta measured
+   point: the west drag reported [wfg:e:...+-1158,0] (direction e, delta measured
    from the previous drag's press x) and the window walked to its 320px floor.
    So every press takes a ticket, and a release or a newer press invalidates it: an
    anchor that arrives after its ticket expired is dropped instead of becoming state. */
@@ -17059,6 +18224,7 @@ function wfDragRegion(t) {    // is this event target part of the drag region?
    The smoke must never GUESS these points: a press that lands 1px inside the
    last tab exercises the tab path, not the window drag, and still "passes".
    Same reason [stx:] (R33.13) publishes the right strip's buttons. */
+/*#census-fn*/
 function wfHdrTok() {
   const ctr = el => {
     if (!el) return "-";
@@ -17071,7 +18237,7 @@ function wfHdrTok() {
     i++;
     const r = el.getBoundingClientRect();
     let left = r.left;
-    for (const t of el.querySelectorAll(".tab")) left = Math.max(left, t.getBoundingClientRect().right);
+    for (const t of el.querySelectorAll(".tab, .newtabbtn")) left = Math.max(left, t.getBoundingClientRect().right);
     const free = r.right - left >= 16 && r.height > 4
       ? Math.round((left + r.right) / 2) + "," + Math.round(r.top + r.height / 2) : "-";
     const bar = el.parentNode;
@@ -17087,6 +18253,7 @@ function wfHdrTok() {
    CURRENT view, read from the tooltip's first line, so the Obsidian tooltip is
    asserted too) and more@x,y (the ⋮). A graph pane that still shows a toggle
    reads `gg:mode-edit@…+more@…` and the smoke fails on it. */
+/*#census-fn*/
 function hdrActTok() {
   const out = [];
   let i = 0;
@@ -17184,7 +18351,7 @@ function wfDrag(ev) {
      window that just shrank away from the pointer). The gesture then stays armed AND
      the grip keeps pointer capture — so the NEXT press is retargeted to the OLD grip,
      no new gesture begins, and the dead gesture keeps resizing with its own direction
-     and press point: the west drag reported `[wfg:e:...+-1158,0]` and the window walked
+     and press point: the west drag reported [wfg:e:...+-1158,0] and the window walked
      to its 320px floor. `buttons === 0` on a move means the button is up whatever we
      were told, so end the gesture there — this is the only signal that survives a
      dropped release. */
@@ -17327,6 +18494,7 @@ function wrzPaint() { document.documentElement.classList.toggle("wf-nogrip", wrz
 /* census [wrz:<on|off>,<hits>]: on/off = the grips are armed; hits = how many of the 8 edge/corner
    points (1 px inside the viewport) land on a grip or show a *-resize cursor (elementFromPoint +
    the COMPUTED cursor), i.e. what the user's pointer meets there. Only built when the census is on. */
+/*#census-fn*/
 function wrzTok() {
   const W = innerWidth, H = innerHeight;
   const pts = [[W >> 1, 1], [W >> 1, H - 2], [W - 2, H >> 1], [1, H >> 1], [1, 1], [W - 2, 1], [1, H - 2], [W - 2, H - 2]];
@@ -17337,6 +18505,7 @@ function wrzTok() {
   }
   return " [wrz:" + (wrzOff() ? "off" : "on") + "," + n + "]";
 }
+/*#census-fn*/
 function wfTok() {
   const b = document.querySelectorAll("#wframe button").length;
   const g = document.querySelectorAll("#wrz i").length;
@@ -17907,6 +19076,7 @@ function fMarked(g, marks) {
   if (!fRead(g) && g.lp && Ed.hlUndrawn) for (const fh of Ed.hlUndrawn(g, "fd")) s.add(fh);
   return s;
 }
+/*#census-fn*/
 function fTok(g) {
   const st = g && g.find;
   if (!st || !st.open || !g.findEl) return "";
@@ -17949,6 +19119,7 @@ function fTok(g) {
    other vaults' names: a hit = bleed. seq proves the read is fresh.
    TEST-ONLY: inert unless the backend says OPENSIDIAN_VBPROBE=1 (vb_probe). */
 let vblState = null, vblSeq = 0, vblBusy = false;
+/*#census-fn*/
 async function vblRun() {
   if (vblBusy || !vaultPath) return;
   vblBusy = true;
@@ -17999,6 +19170,7 @@ inv("nob_probe").then(v => { nobProbe = !!v; if (nobProbe) updateTitle(); }).cat
 const NOB_RE = /obsidian/i, NOB_OK = /\.obsidian\b/gi;
 const NOB_SKIP = ".lp,.preview,.editor,#tree,#p-recent,#p-dirs";   // + the picker's vault paths (user content)
 const NOB_ATTRS = ["title", "aria-label", "aria-description", "placeholder", "alt", "label"];
+/*#census-fn*/
 function nobTok() {
   if (!nobProbe) return "";
   const hits = [];
@@ -18044,8 +19216,12 @@ function nobTok() {
 }
 /* [nobnav:] is read off the census, and nothing republished it when #snav
    scrolled (the other settings phases find nav entries by OCR, not by token),
-   so an entry below the fold stayed "-" however far the driver wheeled. Probe-only. */
-document.addEventListener("scroll", e => { if (nobProbe && e.target && e.target.id === "snav") updateTitle(); }, true);
+   so an entry below the fold stayed "-" however far the driver wheeled.
+   The same holds for settings.js [cpn=<pane>:x,y]: since #682 (Bases + Templater default ON, 2 more core entries)
+   a community plugin's tab starts below the fold of the 800px test window, and a driver that wheels #snav to reach
+   it needs the moved centre (T2 plgi18n / plgsettings). Census builds only (CENSUS_ON = test builds): a shipped
+   build publishes no census, so it never rebuilds the title on a nav scroll. */
+document.addEventListener("scroll", e => { if ((nobProbe || CENSUS_ON) && e.target && e.target.id === "snav") updateTitle(); }, true);
 /* perfhunt: scroll smoothness probe. Scrolling has no action to wrap, so a
    burst of scroll events (any scroller, capture phase) arms a rAF loop that
    records frame intervals until 250 ms pass without a scroll event, then emits
@@ -18117,6 +19293,7 @@ function psgWm(e) {
   const r2 = v => Math.round(v * 100) / 100;
   return [fam.replace(/[[\];|@\/,]/g, " "), s.fontWeight, r2(ls), r2(fs), ld, r2(base - cap), r2(cap)].join(",");
 }
+/*#census-fn*/
 function psgTok() {
   const pk = $("picker");
   const vis = e => e && e.getClientRects().length > 0;
@@ -18160,6 +19337,7 @@ function psgTok() {
      mn=<menu rect>@<act:centre,...>  rn=<rename field centre>,<value>  nt=<kind>:<text>  fo=<focused control>
      fv=<focused control shows a ring 1|0>  vs=<vault sheets>,<switched off>,<ids>  (theme, bridge, snippets: all off while it shows)
      sub=<sub-view mode>@<name field>@<path field>@<go button> err=<#p-err> dir=<ltr|rtl> */
+/*#census-fn*/
 function introTok() {
   const pk = $("picker");
   if (!pk || pk.hidden) return "";
@@ -18229,8 +19407,8 @@ function introTok() {
     ";vs=" + vs.length + "," + vs.filter(e => e.getAttribute("media") === "not all").length + "," + (vs.map(e => e.id || "snip").join(" ") || "-") +
     ";sub=" + ($("p-sub").hidden ? "-" : (pmode || "sub") + "@" + C($("p-name")) + "@" + C($("p-path")) + "@" + C($("p-go"))) + ";err=" + q($("p-err").textContent) + ";dir=" + cs(pk).direction + "]";
 }
-CENSUS.push(() => vaultPath ? introTok() : "");   // #577: the intro screen over an open vault (vault switcher) rides the pane census
-function psgPublish() {
+/*#census*/CENSUS.push(() => vaultPath ? introTok() : "");   // #577: the intro screen over an open vault (vault switcher) rides the pane census
+/*#/census*/function psgPublish() {
   if (!CENSUS_ON || !psgProbe || vaultPath || $("picker").hidden) return;   // census-gate: a census title, never without OPENSIDIAN_CENSUS=1
   const t = "Opensidian" + vargTok() + psgTok() + introTok() + sbarTok();   // #577 [intro:]; noscroll: the boot picker's root/element scrollbars too (the pane census never runs here)
   if (t === psgLast) return;

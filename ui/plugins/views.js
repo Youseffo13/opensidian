@@ -1165,6 +1165,7 @@
       // [pview:<n types>|<type>@<where><+ shown|- hidden>,...] — where: t<pane index> main-area tab, r / l sidebar
       // <n types> counts plugin view types: a core plugin's own (factory tagged opensidian.coreView) is not one
       const CORE_VIEW = Symbol.for("opensidian.coreView");
+      /*#census-fn*/
       function censusTok() {
         const nt = [...types.values()].filter(t => !(t.factory && t.factory[CORE_VIEW])).length;
         if (!nt && !recs.size && !sides.length) return "";
@@ -1750,6 +1751,12 @@
     const PM = {
       fileMenu(m, name, source) {
         const f = files.get(name + ".md");
+        return f instanceof TFile ? menuHook("file-menu", m, [f, source || "file-explorer-context-menu", null]) : 0;
+      },
+      /* #611: any vault FILE by its path (a note, a canvas, an image, audio, PDF, an unknown attachment): the one
+         file menu (main.js fileMenuRows) fires "file-menu" once per menu with that TFile, for every type */
+      filePathMenu(m, path, source) {
+        const f = files.get(normalizePath(String(path || "")));
         return f instanceof TFile ? menuHook("file-menu", m, [f, source || "file-explorer-context-menu", null]) : 0;
       },
       /* an explorer FOLDER row (or "" / "/" for the vault root): "file-menu" with its TFolder (templater "Create new note from template") */
