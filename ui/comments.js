@@ -225,18 +225,18 @@ const CMT = (() => {
   function listen() {
     if (listening) return;
     listening = true;
-    document.addEventListener("mousedown", e => {
+    Cur.on("mousedown", e => {
       down = null;
-      if (e.button || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !(e.target instanceof Element)) return;
+      if (e.button || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !Cur.isEl(e.target)) return;
       const m = e.target.closest("[data-cmt]");
       if (!m || e.target.closest("a, button, input, textarea, .checkbox-container") || !m.closest(".cm-editor, .preview")) return;
       const ids = m.dataset.cmt.split(" ").filter(i => i !== DRAFT);
       if (ids.length) down = { ids, x: e.clientX, y: e.clientY };   // now: the editor may redraw the line under the caret
     }, true);
-    document.addEventListener("mouseup", e => {
+    Cur.on("mouseup", e => {
       const d = down; down = null;
       if (!d || Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) > 4) return;
-      const s = window.getSelection();
+      const s = Cur.sel();
       if (s && !s.isCollapsed && e.detail > 1) return;      // a double click selects a word
       // several comments on one place: each click shows the next one
       activate(d.ids[(d.ids.indexOf(act) + 1) % d.ids.length], "note");
@@ -305,7 +305,7 @@ const CMT = (() => {
   /* What is selected in the reading view, as a passage of the source: the words themselves if they are in the selected
      blocks exactly once (marks like ** between them are skipped), else these blocks. */
   function readPassage(g) {
-    const P = g.preview, bl = g.pvLines, ch = P ? P.children : [], s = getSelection();
+    const P = g.preview, bl = g.pvLines, ch = P ? P.children : [], s = P && P.ownerDocument.getSelection();   // the window the page is in (#763)
     if (!on || !isReading(g) || !s || s.isCollapsed || !P.contains(s.anchorNode) || !P.contains(s.focusNode) || !bl || bl.length !== ch.length) return null;
     const words = s.toString().trim(), r = s.getRangeAt(0); if (!words) return null;
     let a = -1, b = -1;
@@ -983,7 +983,7 @@ const CMT = (() => {
     const share = dark ? deep : pick(txt, [9, 10, 8, 11, 7, 12, 13, 14, 15, 16, 17, 18]);
     const T = ["--background-primary", "--text-normal", "--text-on-accent"], css = "#rpane-cmt { --cmt-ink: " + share + "%; --cmt-ink-hover: " + (share + (dark ? 12 : 4)) + "%; --cmt-tone: " + (dark ? "black" : "var(--text-normal)") + " } " + (ag ? ".cmt-mark, .cmt-block, #rpane-cmt { --cmt-agent: " + name(ag[0]) + "; --cmt-ink-agent: " + ink(ag[1], T) + "; --cmt-ink-you: " + ink(acc, ["--text-on-accent", ...T]) + "; --cmt-ink-other: " + ink(solid(OTHER), T) + " }" : "");
     e.remove();
-    try { if (!sheet) { sheet = new CSSStyleSheet(); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; } if (sheet._css !== css) { sheet.replaceSync(css); sheet._css = css; } } catch (_) {}     // the colours of comments.css stay
+    try { if (!sheet) { sheet = new CSSStyleSheet(); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; } if (sheet._css !== css) { sheet.replaceSync(css); sheet._css = css; if (typeof Popout !== "undefined") Popout.redress(); } } catch (_) {}     // the colours of comments.css stay
   }
   function toned() {          // before the first paint; from then on after each change of the theme
     if (toneObs) return;

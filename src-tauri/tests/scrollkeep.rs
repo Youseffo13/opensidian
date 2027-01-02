@@ -49,6 +49,7 @@ fn redraw_keeps_the_scroll_position() {
     let ctx = javascriptcore::Context::new();
     // same stubs as tests/edcluster.rs (CENSUS_ON off, as in a shipped build)
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -65,7 +66,7 @@ var Element = class { get scrollHeight() { return this.h; } get scrollTop() { re
   set scrollTop(v) { this._t = Math.max(0, Math.min(this.h - this.clientHeight, v)); } scrollIntoView() {} };
 var HTMLElement = class extends Element { focus() {} };
 var Selection = class { setBaseAndExtent() {} collapse() {} addRange() {} removeAllRanges() {} extend() {} setPosition() {} };
-document.activeElement = null; document.getSelection = () => null;
+document.activeElement = null; window.getSelection = () => null;
 "#;
 
 const REVEAL_CHECKS: &str = r#"(function () {
@@ -108,6 +109,7 @@ fn find_reveal_keeps_the_guard() {
     let len = main[from..].find("\n}\n").expect("end of fReveal") + 3;
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     ctx.evaluate(REVEAL_ENV);
     ctx.evaluate(&main[from..from + len]);
@@ -146,6 +148,7 @@ const BASE_CHECKS: &str = r#"(function () {
 fn base_line_height_does_not_depend_on_the_drawn_lines() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(BASE_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -180,6 +183,7 @@ const WIDTH_CHECKS: &str = r#"(function () {
 fn a_new_pane_width_measures_the_note_anew() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(WIDTH_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -198,6 +202,7 @@ const ANCHOR_CHECKS: &str = r#"(function () {
       set scrollTop(v) { this._t = Math.max(0, Math.min(this.h - this.clientHeight, v)); } };
     class DV { update() {} }
     const on = {}; sc.addEventListener = (t, f) => { on[t] = f; };
+    const pop = {}, pw = { addEventListener: (t, f) => { pop[t] = f; }, removeEventListener: t => { delete pop[t]; } }; if (o.pop) sc.ownerDocument = { defaultView: pw };
     window.addEventListener = (t, f) => { on["w" + t] = f; }; window.removeEventListener = t => { delete on["w" + t]; };
     let grown = 0;                                          // px found above the anchor so far
     const vs = { scrollParent: sc, scaleY: 1, scrollTarget: o.target || null,
@@ -212,7 +217,7 @@ const ANCHOR_CHECKS: &str = r#"(function () {
     const cm = new V(); cm.scrollDOM = sc; cm.docView = new DV(); cm.viewState = vs;
     Ed.scrollKeep(cm); sc.scrollTop = o.at || 3000;
     // the view was painted at 3000, then the bar is pressed (let go again) and the scroller moved by `jump`
-    if (o.jump) { const g = o.grow; o.grow = 0; cm.measure(); o.grow = g; n = 0; on.pointerdown({ target: o.text ? {} : sc }); if (o.let) on.wpointerup({ type: "pointerup" }); sc.scrollTop += o.jump; }
+    if (o.jump) { const g = o.grow; o.grow = 0; cm.measure(); o.grow = g; n = 0; on.pointerdown({ target: o.text ? {} : sc }); if (o.let) (o.pop ? pop.pointerup || (() => {}) : on.wpointerup)({ type: "pointerup" }); sc.scrollTop += o.jump; }
     cm.measure();
     return sc.scrollTop + "/" + n;
   };
@@ -230,6 +235,9 @@ const ANCHOR_CHECKS: &str = r#"(function () {
   eq("held thumb, far up, lines got shorter", run({ grow: -480, own: true, jump: -900 }), "2100/2");
   eq("held thumb, less than a pane: the text stays", run({ grow: 1560, jump: 700 }), "5260/2");
   eq("thumb let go", run({ grow: 1560, jump: 1100, let: true }), "5660/2");
+  // #763: an editor in a pop-out: the pointer is let go in that window, the main one hears nothing of it
+  eq("thumb held in a pop-out", run({ grow: 1560, jump: 1100, pop: true }), "4100/1");
+  eq("thumb let go in a pop-out", run({ grow: 1560, jump: 1100, let: true, pop: true }), "5660/2");
   eq("a press in the text is no thumb", run({ grow: 1560, jump: 1100, text: true }), "5660/2");
   eq("a jump to a target is under way", run({ grow: 6057, target: {} }), "3000/1");
   eq("CM6's own stored anchor is its business", run({ grow: 50, stored: true }), "3000/1");
@@ -243,6 +251,7 @@ const ANCHOR_CHECKS: &str = r#"(function () {
 fn new_heights_above_the_view_keep_the_text_in_place() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(ANCHOR_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -287,6 +296,7 @@ const ESTIMATE_CHECKS: &str = r#"(function () {
 fn undrawn_tables_and_callouts_count_with_their_height() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(ESTIMATE_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -385,7 +395,8 @@ const PAGE_CHECKS: &str = r#"(function () {
     // one letter per 20 px; letters of the top line below `spacer` px of it
     // `hole` = [first letter after it, px]: an empty part inside that line, as CM6 leaves it in a very long one
     let spacer = 0; const text = { nodeType: 3, length: 9999 }, hole = (o.hole || [1e9, 0]).slice(), at = p => p * 20 + (p >= hole[0] ? hole[1] : 0);
-    document.caretRangeFromPoint = (x, y) => ({ startContainer: text, startOffset: (q => q < hole[0] * 20 ? Math.floor(q / 20) : Math.max(hole[0], Math.floor((q - hole[1]) / 20)))(y - 50 + sc.scrollTop - sum(o.tall) - spacer) });
+    const caret = (x, y) => ({ startContainer: text, startOffset: (q => q < hole[0] * 20 ? Math.floor(q / 20) : Math.max(hole[0], Math.floor((q - hole[1]) / 20)))(y - 50 + sc.scrollTop - sum(o.tall) - spacer) });
+    document.caretRangeFromPoint = o.pop ? () => null : caret; if (o.pop) sc.ownerDocument = { caretRangeFromPoint: caret };
     document.createRange = () => ({ setStart(n, p) { this.p = p; }, setEnd() {}, getClientRects() { return [{ top: 50 + sum(o.tall) + spacer + at(this.p) - sc.scrollTop }]; } });
     const vs = { scrollParent: sc, scaleY: 1, scrollTarget: o.target || null, scrollAnchorHeight: o.edit ? 2900 : -1, scrollOffset: o.edit ? 3000 : 0, getScrollOffset: () => sc.scrollTop,
       viewport: o.vp || { from: 0, to: 1e9 }, scrollAnchorAt: () => ({ from: 7, top: 0 }), lineBlockAt: () => ({ top: 0 }) };
@@ -415,6 +426,7 @@ const PAGE_CHECKS: &str = r#"(function () {
   // CM6 answers a place outside the drawn lines with the last line of the note: the view jumped there
   eq("the line on top is no longer drawn", run({ grow: 115, wrong: 115, redraw: true, vp: { from: 0, to: 100010 } }), "3115/1");
   eq("in a very long line: the letter on top", run({ hs: [1000, 9000, 1000, 1000], tall: 1, spacer: 140 }), "3140/2");
+  eq("in a very long line in a pop-out (#763)", run({ hs: [1000, 9000, 1000, 1000], tall: 1, spacer: 140, pop: true }), "3140/2");
   eq("in a very long line: nothing but an empty part on the screen", run({ hs: [1000, 9000, 1000, 1000], tall: 1, hole: [75, 2500], wider: 1000 }), "3000/1");
   eq("in a very long line: text below an empty part", run({ hs: [1000, 9000, 1000, 1000], tall: 1, hole: [75, 1000], wider: 600 }), "3600/2");
   // a callout above the view gets its text after the measure: put right before the paint, not a frame later
@@ -441,6 +453,7 @@ const PAGE_CHECKS: &str = r#"(function () {
 fn a_measure_does_not_move_the_text_on_the_screen() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(PAGE_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -533,6 +546,7 @@ const EDGE_CHECKS: &str = r#"(function () {
 fn an_arrow_key_next_to_a_block_moves_the_caret() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js").replacen("const CMs = ", "var CMs = ", 1));   // no bundle here: the checks bring their own
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(EDGE_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
@@ -577,6 +591,7 @@ const LATE_CHECKS: &str = r#"(function () {
 fn late_parts_keep_their_height_and_hidden_text_has_a_place() {
     let ctx = javascriptcore::Context::new();
     ctx.evaluate("var window = {}; var document = { addEventListener() {} }; var CENSUS_ON = false; var ResizeObserver, setTimeout;");
+    ctx.evaluate(&ui("curdoc.js"));   // #763: `Cur`, the focused window
     ctx.evaluate(&ui("editor.js"));
     if let Some(e) = ctx.exception() { panic!("editor.js did not load: {}", e.to_str()); }
     let r = ctx.evaluate(LATE_CHECKS).map(|v| v.to_str().to_string()).unwrap_or_default();
