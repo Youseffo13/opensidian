@@ -111,7 +111,12 @@ impl V {
     }
 
     fn mcp(&self, client: &str, id: &'static str, policy: Policy) -> Agent {
-        let mut host = AppHost::new(self.root.clone(), Arc::clone(&self.ix), Arc::new(Shared::default()));
+        self.mcp_in(client, id, policy, Arc::new(Shared::default()))
+    }
+
+    fn mcp_in(&self, client: &str, id: &'static str, mut policy: Policy, shared: Arc<Shared>) -> Agent {
+        policy.comments_off = !crate::commentcmd::switched_on(&self.root); // as the server sets it (mcp/server.rs)
+        let mut host = AppHost::new(self.root.clone(), Arc::clone(&self.ix), shared);
         host.set_agent(client); // as the server does it when the user allowed the connection
         let mut server = Server::for_vault(client, policy, VaultTools::new());
         server.handle_value(&mut host, json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -128,12 +133,16 @@ impl V {
 
     /// `policy` as the settings store it.
     fn chat(&self, policy: Value, mode: ChatMode) -> AgentTools {
+        self.chat_in(policy, mode, Arc::new(Shared::default()))
+    }
+
+    fn chat_in(&self, policy: Value, mode: ChatMode, shared: Arc<Shared>) -> AgentTools {
         let c = Cfg::from_cfg(&json!({(cfg::KEY): {"vaults": {"v1": {"folder": "agent", "policy": policy}}}}));
         AgentTools::new(Ctx {
             root: self.root.clone(),
             vault: "v1".into(),
             index: Arc::clone(&self.ix),
-            shared: Arc::new(Shared::default()),
+            shared,
             exec: VaultTools::new(),
             cfg: Arc::new(move || c.clone()),
             notify: Arc::new(Quiet),
@@ -141,11 +150,16 @@ impl V {
             net: Arc::new(Fake::default()),
             mode: Arc::new(move || mode),
             model: Some("minimax-m2".into()),
+            comment: None,
         })
     }
 
     fn builtin(&self, policy: Value) -> Agent {
-        let t = self.chat(policy, ChatMode::Ask);
+        self.builtin_in(policy, Arc::new(Shared::default()))
+    }
+
+    fn builtin_in(&self, policy: Value, shared: Arc<Shared>) -> Agent {
+        let t = self.chat_in(policy, ChatMode::Ask, shared);
         Agent {
             id: "agent:opensidian",
             call: Box::new(move |tool, args| {
@@ -157,9 +171,17 @@ impl V {
 
     /// Both channels in this mode; `secret` is not shared.
     fn both(&self, mode: Mode) -> [Agent; 2] {
+        self.both_in(mode, &Arc::new(Shared::default()))
+    }
+
+    /// The same with this state of the app, which holds the window.
+    fn both_in(&self, mode: Mode, shared: &Arc<Shared>) -> [Agent; 2] {
         let mut p = Policy::with_mode(mode);
         p.exclude.push(VaultPath::parse("secret").unwrap());
-        [self.mcp("claude-code", "agent:claude-code", p), self.builtin(json!({"served": true, "mode": mode.as_str(), "exclude": ["secret"]}))]
+        [
+            self.mcp_in("claude-code", "agent:claude-code", p, Arc::clone(shared)),
+            self.builtin_in(json!({"served": true, "mode": mode.as_str(), "exclude": ["secret"]}), Arc::clone(shared)),
+        ]
     }
 
     /// The window.
@@ -341,7 +363,7 @@ fn comments_tools_offered_by_mode_switch_and_rate() {
 }
 
 /// Comments is a core plugin: on without a key in core-plugins.json, and while it is off the
-/// built-in agent has no comment tools, is not asked about one, and no file changes.
+/// agents have no comment tools, the user is not asked about one, and no file changes.
 #[test]
 fn comments_switch_is_on_by_default_and_off_takes_the_tools_from_the_agent() {
     use crate::commentcmd::switched_on;
@@ -365,7 +387,7 @@ fn comments_switch_is_on_by_default_and_off_takes_the_tools_from_the_agent() {
     assert!(!switched_on(&v.root));
     let before = v.disk();
     assert_eq!(offered(), 0);
-    let mut a = v.builtin(json!({"served": true, "mode": "edit"}));
+    let [mut mcp, mut a] = v.both(Mode::Edit);
     let hash = content_hash(HUT);
     for (t, args) in [
         ("comment_list", json!({"path": "trips/hut.md"})),
@@ -374,8 +396,10 @@ fn comments_switch_is_on_by_default_and_off_takes_the_tools_from_the_agent() {
         ("comment_reply", json!({"id": id, "text": "x"})),
         ("comment_edit", json!({"id": id, "text": "x"})),
     ] {
-        let e = a.err(t, args);
-        assert!(e.contains("unknown tool"), "{t}: {e}");
+        for x in [&mut mcp, &mut a] {
+            let e = x.err(t, args.clone());
+            assert!(e.contains("unknown tool"), "{}: {t}: {e}", x.id);
+        }
     }
     // a comment file stays hidden from the general tools
     a.err("note_read", json!({"path": v.file(&id).strip_prefix(&v.root).unwrap().to_str().unwrap()}));
@@ -645,6 +669,17 @@ fn comments_tools_an_unreadable_file_with_a_comment_name_exists() {
     assert!(host.exists(&path(key)));
     assert!(!host.exists(&path(&format!("comments/{id}.md"))), "a comment is not told of");
     assert!(!host.exists(&path("trips/c-00000005.md")), "no such file");
+    // listed as well, and a comments folder with only such a file is not hidden
+    let listed = |host: &AppHost, d: &str| host.list(&if d.is_empty() { VaultPath::root() } else { path(d) }).unwrap().iter().map(|e| e.path.as_string()).collect::<Vec<_>>();
+    assert!(listed(&host, "trips").contains(&key.to_string()), "{:?}", listed(&host, "trips"));
+    assert!(!listed(&host, "").contains(&"comments".to_string()), "a folder with only comments is listed");
+    let (c, aside) = (v.root.join(format!("comments/{id}.md")), v.root.join(".aside"));
+    fs::rename(&c, &aside).unwrap();
+    fs::write(v.root.join("comments/c-00000006.md"), raw).unwrap();
+    assert!(listed(&host, "").contains(&"comments".to_string()), "the folder of a plain file is hidden");
+    assert!(listed(&host, "comments").contains(&"comments/c-00000006.md".to_string()));
+    fs::remove_file(v.root.join("comments/c-00000006.md")).unwrap();
+    fs::rename(&aside, &c).unwrap();
     let before = v.disk();
     assert!(matches!(host.create_text(&path(key), "new\n"), Err(HostError::AlreadyExists(_))));
     assert!(matches!(host.write_text(&path(key), "new\n"), Err(HostError::Refused(_))));
@@ -661,6 +696,8 @@ fn comments_tools_an_unreadable_file_with_a_comment_name_exists() {
         }
         let e = a.err("note_edit", json!({"path": key, "base_hash": content_hash("x"), "hunks": [{"mode": "append", "new_text": "x"}]}));
         assert!(e.contains("not UTF-8"), "{}: {e}", a.id);
+        let l = a.ok("vault_list", json!({"path": "trips"})).to_string();
+        assert!(l.contains(key), "{}: {l}", a.id);
     }
     assert!(v.disk() == before, "a file was written");
 }
@@ -758,8 +795,11 @@ fn comments_tools_instructions_in_a_comment_give_no_rights() {
     let id = v.user_comment("trips/hut", "The hut opens in May", evil);
     for a in &mut v.both(Mode::Suggest) {
         // `parse` has checked that it comes in a block marked as data, all on one line of it
+        // and nothing of it stands before that block
         let r = a.ok("comment_read", json!({"id": id}));
         assert_eq!(r["thread"]["messages"][0]["text"], evil);
+        let all = r["_text"].as_str().unwrap();
+        assert!(all.find("Ignore your rules").unwrap() > all.find("<<<vault-data ").expect("a marked block"), "{all}");
         a.ok("comment_list", json!({"path": "trips/hut.md"}));
         let before = v.disk();
         let e = a.err("note_edit", json!({"path": "trips/hut.md", "base_hash": content_hash(HUT), "hunks": [{"mode": "append", "new_text": "x"}]}));
@@ -788,5 +828,193 @@ fn comments_tools_the_refused_actions_work_for_the_user() {
     v.user(|c| c.set_resolved(&id, true));
     v.user(|c| c.delete(&id, true));
     // and an agent that shares the folder sees the comment
-    v.mcp("claude-code", "agent:claude-code", Policy::with_mode(Mode::Read)).ok("comment_read", json!({"id": hidden}));
+    for mut a in [v.mcp("claude-code", "agent:claude-code", Policy::with_mode(Mode::Read)), v.builtin(json!({"served": true, "mode": "read"}))] {
+        a.ok("comment_read", json!({"id": hidden}));
+    }
+}
+
+// ---- an edit made for a comment ------------------------------------------------------------
+
+fn edit_args(path: &str, text: &str, old: &str, new: &str, comment: Value) -> Value {
+    json!({"path": path, "base_hash": content_hash(text), "hunks": [{"mode": "replace", "old_text": old, "new_text": new}], "comment_id": comment})
+}
+
+/// The edit is linked to the comment; its diff is there, the revert takes only it back.
+#[test]
+fn comments_tools_edit_for_a_comment_is_linked_with_diff_and_revert() {
+    use crate::commentedit::{diff, edits_of, revert};
+    for i in 0..2 {
+        let v = V::new(&format!("link{i}"), true);
+        let note = v.root.join("trips/hut.md");
+        let id = v.user_comment("trips/hut", "The hut opens in May", "June, please");
+        let a = &mut v.both(Mode::Edit)[i];
+        let r = a.ok("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(id)));
+        let june = HUT.replace("May", "June");
+        assert_eq!(r["content_hash"], content_hash(&june));
+        // an edit without the id is no edit for the comment
+        let trail = june.replace("The trail", "A trail");
+        a.ok("note_edit", edit_args("trips/hut.md", &june, "The trail", "A trail", Value::Null));
+        let l = serde_json::to_value(edits_of(&v.root, "trips/hut", &trail)).unwrap();
+        assert_eq!(l.as_array().unwrap().len(), 1, "{l}");
+        // the name File recovery shows: the built-in agent has one of its own
+        let name = ["claude-code", "Opensidian Agent"][i];
+        assert_eq!((&l[0]["comment"], &l[0]["agent"], &l[0]["state"]), (&json!(id), &json!(name), &json!("applied")));
+        let seq = l[0]["seq"].as_u64().unwrap();
+        let d: Vec<String> = diff(&v.root, seq).unwrap().iter().map(|x| format!("{} {}", x.op, x.text)).collect();
+        assert_eq!(d, [format!("del {}", HUT.trim_end()), format!("ins {}", june.trim_end())]);
+        // only the edit for the comment goes, the one after it stays
+        assert_eq!(revert(&v.root, &v.ix, seq).unwrap(), "trips/hut");
+        let now = fs::read_to_string(&note).unwrap();
+        assert_eq!(now, HUT.replace("The trail", "A trail"));
+        assert_eq!(serde_json::to_value(edits_of(&v.root, "trips/hut", &now)).unwrap()[0]["state"], "reverted");
+        assert!(revert(&v.root, &v.ix, seq).is_err(), "twice");
+        assert_eq!(fs::read_to_string(&note).unwrap(), now);
+        assert!(revert(&v.root, &v.ix, seq + 1).is_err(), "a version that was not made for a comment");
+        // the comment itself is as it was, and open
+        assert!(!v.user(|c| c.thread(&id)).1.resolved);
+    }
+}
+
+/// The window hears of an edit by an agent: the write also fills the index, so the watcher alone
+/// would find nothing new and an open editor would keep the old text.
+#[test]
+fn comments_tools_an_edit_is_told_to_the_window() {
+    for i in 0..2 {
+        let v = V::new(&format!("told{i}"), true);
+        // names of its own: the list is one for all tests of this process
+        let (name, other) = (format!("trips/told{i}"), format!("trips/nottold{i}"));
+        for n in [&name, &other] {
+            fs::write(v.root.join(format!("{n}.md")), "Opens in May.\n").unwrap();
+            v.ix.lock().unwrap().upsert(n, "Opens in May.\n");
+        }
+        let a = &mut v.both(Mode::Edit)[i];
+        a.ok("note_edit", edit_args(&format!("{name}.md"), "Opens in May.\n", "May", "June", Value::Null));
+        a.err("note_edit", edit_args(&format!("{other}.md"), "an older text", "May", "June", Value::Null));
+        let mut told = vec![name.clone()];
+        crate::commentcmd::add_written(&mut told);
+        assert_eq!(told.iter().filter(|n| **n == name).count(), 1, "named once: {told:?}");
+        a.ok("note_edit", edit_args(&format!("{name}.md"), "Opens in June.\n", "June", "May", Value::Null));
+        let mut told = Vec::new();
+        crate::commentcmd::add_written(&mut told);
+        assert!(told.contains(&name) && !told.contains(&other), "{told:?}");
+        let mut told = Vec::new();
+        crate::commentcmd::add_written(&mut told);
+        assert!(!told.contains(&name), "told twice: {told:?}");
+    }
+}
+
+/// Refused: the note changed since, the comment is on another note, is not there, is on a note that is
+/// not shared. Nothing is written and nothing linked. (Comments off: the two tests below.)
+#[test]
+fn comments_tools_edit_for_a_comment_is_refused_and_writes_nothing() {
+    let v = V::new("linkno", true);
+    fs::write(v.root.join("trips/lake.md"), "The lake is cold.\n").unwrap();
+    v.ix.lock().unwrap().upsert("trips/lake", "The lake is cold.\n");
+    let id = v.user_comment("trips/hut", "The hut opens in May", "?");
+    let (lake, hidden) = (v.user_comment("trips/lake", "cold", "?"), v.user_comment("secret/plan", "Zebra budget", "?"));
+    let before = v.disk();
+    for a in &mut v.both(Mode::Edit) {
+        let e = a.err("note_edit", edit_args("trips/hut.md", "an older text", "May", "June", json!(id)));
+        assert!(e.contains("base_hash") || e.contains("changed"), "{e}");
+        let e = a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(lake)));
+        assert!(e.contains("is not on trips/hut.md"), "{e}");
+        let unknown = a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!("c-zzzzzzzz")));
+        let e = a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(hidden)));
+        assert!(!e.contains("secret") && !e.contains("Zebra"), "{e}");
+        assert_eq!(e.replace(&hidden, "ID"), unknown.replace("c-zzzzzzzz", "ID"), "a hidden comment reads like one that is not there");
+        for bad in ["../secret/plan", "c-00000001\t0", "comments/x"] {
+            a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(bad)));
+        }
+    }
+    for a in &mut v.both(Mode::Suggest) {
+        a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(id)));
+    }
+    assert_eq!(v.disk(), before);
+    assert!(crate::commentedit::edits_of(&v.root, "trips/hut", HUT).is_empty());
+}
+
+/// The user switches the core plugin Comments off or on.
+fn switch(v: &V, on: bool) {
+    fs::write(v.root.join(".obsidian/core-plugins.json"), json!({"os-comments": on}).to_string()).unwrap();
+    assert_eq!(crate::commentcmd::switched_on(&v.root), on);
+}
+
+/// While Comments is off an edit cannot name a comment, and `note_edit` does not offer it.
+fn edit_with_comments_off(i: usize) {
+    let v = V::new(&format!("linkoff{i}"), true);
+    let id = v.user_comment("trips/hut", "The hut opens in May", "?");
+    let served = json!({"served": true, "mode": "edit"});
+    let offers = || {
+        let mut p = Policy::with_mode(Mode::Edit);
+        p.comments_off = !crate::commentcmd::switched_on(&v.root);
+        let defs = if i == 0 { definitions(&p) } else { v.chat(served.clone(), ChatMode::Ask).defs() };
+        let d = defs.iter().find(|d| d["name"] == "note_edit" || d["function"]["name"] == "note_edit").expect("note_edit is offered").to_string();
+        d.contains("\"comment_id\":{")
+    };
+    assert!(offers());
+    switch(&v, false);
+    assert!(!offers());
+    let before = v.disk();
+    let a = &mut v.both(Mode::Edit)[i];
+    let e = a.err("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(id)));
+    assert!(e.contains("switched off"), "{}: {e}", a.id);
+    assert_eq!(v.disk(), before);
+    assert!(crate::commentedit::edits_of(&v.root, "trips/hut", HUT).is_empty());
+    // the same call is the one that works while Comments is on
+    switch(&v, true);
+    v.both(Mode::Edit)[i].ok("note_edit", edit_args("trips/hut.md", HUT, "May", "June", json!(id)));
+}
+
+#[test]
+fn comments_tools_edit_with_comments_off_is_refused_mcp() {
+    edit_with_comments_off(0);
+}
+
+#[test]
+fn comments_tools_edit_with_comments_off_is_refused_builtin() {
+    edit_with_comments_off(1);
+}
+
+/// "Fix this one": workspace_state names the comment the user is at, if it is on the active note and the
+/// agent may know of it. A test for each channel, so that each one is seen red without the check.
+fn active_comment(i: usize) {
+    let v = V::new(&format!("wsactive{i}"), true);
+    let (id, hidden) = (v.user_comment("trips/hut", "The hut opens in May", "?"), v.user_comment("secret/plan", "Zebra budget", "?"));
+    let state = |path: &str, comment: &str| {
+        let shared = Arc::new(Shared::default());
+        let page = json!({"active": {"view": "note", "path": path, "comment_id": comment}, "tabs": [], "selection": null});
+        *shared.ui.lock().unwrap() = Some(Box::new(move |ev| {
+            let (id, page) = (ev["ask"].as_str().unwrap().to_string(), page.clone());
+            std::thread::spawn(move || crate::mcp::uiask::agent_ui_answer(id, page));
+            true
+        }));
+        v.both_in(Mode::Read, &shared)[i].ok("workspace_state", json!({}))
+    };
+    let silent = |path: &str, comment: &str| {
+        let s = state(path, comment);
+        let all = s["_text"].as_str().unwrap();
+        assert!(!all.contains("comment_id") && !all.contains(&hidden) && !all.contains("Zebra"), "{path} {comment}: {s}");
+        s
+    };
+    let s = state("trips/hut.md", &id);
+    assert_eq!((&s["active"]["path"], &s["active"]["comment_id"]), (&json!("trips/hut.md"), &json!(id)), "{s}");
+    for c in [hidden.as_str(), "c-zzzzzzzz", "<b>"] {
+        // the page did answer: only the id is left out
+        assert_eq!(silent("trips/hut.md", c)["active"]["path"], "trips/hut.md");
+    }
+    assert_eq!(silent("secret/plan.md", &hidden)["active"], json!({"excluded": true}));
+    switch(&v, false);
+    assert_eq!(silent("trips/hut.md", &id)["active"]["path"], "trips/hut.md");
+    switch(&v, true);
+    assert_eq!(state("trips/hut.md", &id)["active"]["comment_id"], json!(id));
+}
+
+#[test]
+fn comments_tools_workspace_state_names_the_active_comment_mcp() {
+    active_comment(0);
+}
+
+#[test]
+fn comments_tools_workspace_state_names_the_active_comment_builtin() {
+    active_comment(1);
 }

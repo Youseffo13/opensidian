@@ -61,6 +61,24 @@ pub fn with_touched(mut changed: Vec<String>) -> Vec<String> {
     changed
 }
 
+/// Notes an agent wrote since the watcher last looked. The write puts the new text into the
+/// index too, so the watcher finds nothing to tell of it.
+static WRITTEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// An agent changed the text of `note`: with the next watcher tick an open editor reads it again.
+pub fn written(note: &str) {
+    WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).insert(note.to_string());
+}
+
+/// Add the notes agents wrote to the `modified` of a tick.
+pub fn add_written(modified: &mut Vec<String>) {
+    for n in std::mem::take(&mut *WRITTEN.lock().unwrap_or_else(|e| e.into_inner())) {
+        if !modified.contains(&n) {
+            modified.push(n);
+        }
+    }
+}
+
 /// Run `f` as the user of this window.
 pub(crate) fn as_user<R>(v: &Vault, f: impl FnOnce(&Comments<'_>) -> Result<R, Error>) -> Result<R, String> {
     let root = cur_vault(v).ok_or("no vault open")?;
@@ -174,7 +192,8 @@ pub(crate) fn version_of(c: &Comments<'_>, root: &Path, id: &str, seq: Option<u6
     let path = format!("{note}.md");
     let found = filehist::key(Path::new(&path)).and_then(|k| {
         FILEHIST.with(root, &hist_locate, |h| match seq {
-            Some(n) => h.store.entry(n).cloned().and_then(|e| Some((h.store.read_version(n).ok()?, e))),
+            // only a version of this note, also from before a rename
+            Some(n) => h.store.entry(n).filter(|e| h.store.current_path(&e.path, n) == k).cloned().and_then(|e| Some((h.store.read_version(n).ok()?, e))),
             None => h.version_by_hash(&k, sha.as_deref()?).map(|(e, b)| (b, e)),
         })?
     });
