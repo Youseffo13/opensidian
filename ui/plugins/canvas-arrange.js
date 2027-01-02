@@ -65,19 +65,19 @@
 
   /* each op: (nodes, B) -> void; min = the fewest cards it means anything for */
   const OPS = {
-    "align-left":   { name: "Align left",   min: 2, fn: (ns, B) => { for (const n of ns) mv(n, B.x, n.data.y); } },
-    "align-centre": { name: "Align centre", min: 2, fn: (ns, B) => { const cx = B.x + B.w / 2; for (const n of ns) mv(n, cx - n.data.width / 2, n.data.y); } },
-    "align-right":  { name: "Align right",  min: 2, fn: (ns, B) => { for (const n of ns) mv(n, B.r - n.data.width, n.data.y); } },
-    "align-top":    { name: "Align top",    min: 2, fn: (ns, B) => { for (const n of ns) mv(n, n.data.x, B.y); } },
-    "align-middle": { name: "Align middle", min: 2, fn: (ns, B) => { const cy = B.y + B.h / 2; for (const n of ns) mv(n, n.data.x, cy - n.data.height / 2); } },
-    "align-bottom": { name: "Align bottom", min: 2, fn: (ns, B) => { for (const n of ns) mv(n, n.data.x, B.b - n.data.height); } },
-    "distribute-horizontal": { name: "Distribute horizontally", min: 3, fn: (ns, B) => distribute(ns, B, "x") },
-    "distribute-vertical":   { name: "Distribute vertically",   min: 3, fn: (ns, B) => distribute(ns, B, "y") },
-    "arrange-row":    { name: "Arrange in a row",    min: 2, fn: (ns, B) => { let x = B.x; for (const n of ns.slice().sort(byX)) { mv(n, x, B.y); x += n.data.width + GAP; } } },
-    "arrange-column": { name: "Arrange in a column", min: 2, fn: (ns, B) => { let y = B.y; for (const n of ns.slice().sort(byY)) { mv(n, B.x, y); y += n.data.height + GAP; } } },
-    "arrange-grid":   { name: "Arrange in a grid",   min: 2, fn: grid },
-    "justify-horizontal": { name: "Justify horizontally", min: 2, fn: (ns, B) => { for (const n of ns) { n.resize({ width: B.w, height: n.data.height }); mv(n, B.x, n.data.y); } } },
-    "justify-vertical":   { name: "Justify vertically",   min: 2, fn: (ns, B) => { for (const n of ns) { n.resize({ width: n.data.width, height: B.h }); mv(n, n.data.x, B.y); } } },
+    "align-left":   { name: "cva-left",   min: 2, fn: (ns, B) => { for (const n of ns) mv(n, B.x, n.data.y); } },
+    "align-centre": { name: "cva-centre", min: 2, fn: (ns, B) => { const cx = B.x + B.w / 2; for (const n of ns) mv(n, cx - n.data.width / 2, n.data.y); } },
+    "align-right":  { name: "cva-right",  min: 2, fn: (ns, B) => { for (const n of ns) mv(n, B.r - n.data.width, n.data.y); } },
+    "align-top":    { name: "cva-top",    min: 2, fn: (ns, B) => { for (const n of ns) mv(n, n.data.x, B.y); } },
+    "align-middle": { name: "cva-middle", min: 2, fn: (ns, B) => { const cy = B.y + B.h / 2; for (const n of ns) mv(n, n.data.x, cy - n.data.height / 2); } },
+    "align-bottom": { name: "cva-bottom", min: 2, fn: (ns, B) => { for (const n of ns) mv(n, n.data.x, B.b - n.data.height); } },
+    "distribute-horizontal": { name: "cva-dist-h", min: 3, fn: (ns, B) => distribute(ns, B, "x") },
+    "distribute-vertical":   { name: "cva-dist-v",   min: 3, fn: (ns, B) => distribute(ns, B, "y") },
+    "arrange-row":    { name: "cva-row",    min: 2, fn: (ns, B) => { let x = B.x; for (const n of ns.slice().sort(byX)) { mv(n, x, B.y); x += n.data.width + GAP; } } },
+    "arrange-column": { name: "cva-column", min: 2, fn: (ns, B) => { let y = B.y; for (const n of ns.slice().sort(byY)) { mv(n, B.x, y); y += n.data.height + GAP; } } },
+    "arrange-grid":   { name: "cva-grid",   min: 2, fn: grid },
+    "justify-horizontal": { name: "cva-just-h", min: 2, fn: (ns, B) => { for (const n of ns) { n.resize({ width: B.w, height: n.data.height }); mv(n, B.x, n.data.y); } } },
+    "justify-vertical":   { name: "cva-just-v",   min: 2, fn: (ns, B) => { for (const n of ns) { n.resize({ width: n.data.width, height: B.h }); mv(n, n.data.x, B.y); } } },
   };
 
   // the outer two stay; the span between them minus the cards' own sizes is shared out as equal gaps.
@@ -146,7 +146,7 @@
     try {
       for (const key of Object.keys(OPS)) {
         const op = OPS[key];
-        cm.addCommand({ id: "canvas:" + key, name: "Canvas: " + op.name, checkCallback: chk => {
+        cm.addCommand({ id: "canvas:" + key, i18nName: () => I18N.t("cmd-canvas-op", { name: I18N.t(op.name) }), checkCallback: chk => {
           const c = boardOf(app);
           if (!c || ro(c) || c.selection.size < op.min) return false;
           if (!chk) run(c, key);
@@ -160,7 +160,7 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", register, { once: true });
   else setTimeout(register, 0);
   // a late registry (or a failed first try): retry when the user first reaches a board
-  document.addEventListener("pointerdown", e => { if (!done && e.target && e.target.closest && e.target.closest(".canvas-wrapper")) register(); }, true);
+  Cur.on("pointerdown", e => { if (!done && e.target && e.target.closest && e.target.closest(".canvas-wrapper")) register(); }, true);
 
   /* ---------------------------------------------- the multi-selection toolbar (goal cvf-arrange)
      Two or more selected cards add two buttons to the selection toolbar canvas-select.js
@@ -170,7 +170,7 @@
      buttons join canvas-select's button map (s.btn) so its census [cvstb:] / [cvstbb:] lists
      them; one card, a read-only board or no selection hides them. Installed once per board,
      the first time the user presses or types on it (the overlay exists by then). */
-  const MBTN = [["create-group", "Create group", GI.group], ["align", "Align and arrange", GI.align]];
+  const MBTN = [["create-group", "menu-create-group", GI.group], ["align", "cv-align-arrange", GI.align]];
   const boardAt = el => {
     const w = el && el.closest && el.closest(".canvas-wrapper");
     if (!w || !app) return null;
@@ -185,7 +185,7 @@
     for (const [name, label, txt] of MBTN) {
       const b = document.createElement("button");
       b.className = "canvas-selection-btn mod-" + name; b.type = "button"; b.innerHTML = txt;
-      b.title = label; b.setAttribute("aria-label", label); b.dataset.action = name; b.hidden = true;
+      b.dataset.i18nTitle = b.dataset.i18nAriaLabel = label; b.title = I18N.t(label); b.setAttribute("aria-label", b.title); b.dataset.action = name; b.hidden = true;
       b.addEventListener("click", e => { e.stopPropagation(); name === "align" ? alignMenu(c, b) : makeGroup(c); });
       s.tbEl.appendChild(b);
       t.btn[name] = s.btn[name] = b;
@@ -218,7 +218,7 @@
     for (const key of Object.keys(OPS)) {
       const op = OPS[key];
       m.addItem(i => {
-        i.setTitle(op.name);
+        i.setTitle(I18N.t(op.name));
         if (ARRANGE_ICON[key]) i.setIcon(MENU_ICON[ARRANGE_ICON[key]]);
         if (cards(c).length < op.min) i.setDisabled(true);
         i.onClick(() => { toBoard(c); run(c, key); });
@@ -229,16 +229,16 @@
     // Escape closes the menu and only the menu: the board's own keydown would take it first
     // (it clears the selection and stops it), so catch it on the way down while the menu is up
     const esc = e => { if (e.key === "Escape" && m.dom) { e.preventDefault(); e.stopPropagation(); m.hide(); } };
-    document.addEventListener("keydown", esc, true);
-    m.onHide(() => document.removeEventListener("keydown", esc, true));
+    Cur.on("keydown", esc, true);
+    m.onHide(() => Cur.off("keydown", esc, true));
   }
   const reach = e => {
     if (!app) app = (window.__osPluginHost && window.__osPluginHost.app) || null;
     const c = boardAt(e.target);
     if (c && !c._cva) tbInstall(c);
   };
-  document.addEventListener("pointerdown", reach, true);
-  document.addEventListener("keydown", reach, true);
+  Cur.on("pointerdown", reach, true);
+  Cur.on("keydown", reach, true);
 
   const api = { run: (c, key) => !!(c && OPS[key] && run(c, key)), ops: () => Object.keys(OPS) };
   Object.defineProperty(window, "CanvasArrange", { configurable: true, enumerable: false, writable: false, value: Object.freeze(api) });

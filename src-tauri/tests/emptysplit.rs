@@ -16,6 +16,9 @@
 //! JavaScriptCore (as tabbm.rs), plus structure checks on the menu and command wiring.
 #![cfg(target_os = "linux")]
 
+#[path = "support/i18n_en.rs"]
+mod i18n_en;
+
 use javascriptcore::{ContextExt, ExceptionExt, ValueExt};
 use std::path::PathBuf;
 
@@ -58,6 +61,8 @@ fn func(src: &str, name: &str) -> String {
 fn ctx() -> javascriptcore::Context {
     let src = main_js();
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     // stubs: splitWith records what it was asked to split; groups / tabs are plain objects
     ctx.evaluate(
         "var SPLITS = [];\
@@ -75,7 +80,7 @@ fn ctx() -> javascriptcore::Context {
         ctx.evaluate(&l.replacen("const ", "var ", 1));
         if let Some(e) = ctx.exception() { panic!("{c} did not load: {}", e.to_str()); }
     }
-    for f in ["splitGroup", "splitOk", "wsTabIn", "wsNodeIn"] {
+    for f in ["splitGroup", "dupTab", "splitOk", "wsTabIn", "wsNodeIn"] {
         ctx.evaluate(&func(&src, f));
         if let Some(e) = ctx.exception() { panic!("{f} did not load: {}", e.to_str()); }
     }

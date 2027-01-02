@@ -19,11 +19,11 @@ Download one from the [1.0.1 release](https://github.com/jpzk/opensidian/release
 
 | Download | Choose it if | Tested on |
 |---|---|---|
-| [slim AppImage](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64-slim.AppImage) | you want the smallest file and have WebKitGTK 4.1 | Fedora 44 (`sudo dnf install webkit2gtk4.1`), Ubuntu 26.04 LTS (`sudo apt install libwebkit2gtk-4.1-0`) |
+| [slim AppImage](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64-slim.AppImage) | you want the smallest file and have WebKitGTK 4.1 | Fedora 44 (`sudo dnf install webkit2gtk4.1`), Ubuntu 26.04 LTS, Debian 13 after 1.0.1 (`sudo apt install libwebkit2gtk-4.1-0`) |
 | [portable AppImage](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64-portable.AppImage) | you want nothing to install: WebKit is bundled (needs only the X11/GL/font libraries every desktop has) | Fedora 44, Ubuntu 26.04 LTS |
 | [Flatpak](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64.flatpak) | you want it sandboxed; pulls the GNOME 49 runtime from Flathub on first install | Fedora 44, Ubuntu 26.04 LTS (`flatpak` package installed) |
 | [RPM](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64.rpm) | you run Fedora and want a system package with a menu entry and icon; dnf pulls WebKitGTK 4.1 for you | Fedora 44 (see the RPM note below) |
-| [DEB](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64.deb) | you run Debian or Ubuntu and want a system package with a menu entry and icon; apt pulls WebKitGTK 4.1 for you | Debian 13, Ubuntu 26.04 LTS (`sudo apt install ./opensidian-1.0.1-x86_64.deb`) |
+| [DEB](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-x86_64.deb) | you run Debian or Ubuntu and want a system package with a menu entry and icon; apt pulls WebKitGTK 4.1 for you | Ubuntu 26.04 LTS, Debian 13 after 1.0.1 (`sudo apt install ./opensidian-1.0.1-x86_64.deb`) |
 
 **Linux aarch64 (64-bit ARM):** the same five formats are in the release:
 [slim AppImage](https://github.com/jpzk/opensidian/releases/download/v1.0.1/opensidian-1.0.1-aarch64-slim.AppImage),
@@ -38,9 +38,9 @@ release on — see [Arch Linux & Omarchy](#arch-linux--omarchy).
 Checksums and signature: [SHA256SUMS](https://github.com/jpzk/opensidian/releases/download/v1.0.1/SHA256SUMS),
 [SHA256SUMS.asc](https://github.com/jpzk/opensidian/releases/download/v1.0.1/SHA256SUMS.asc) (see [Verify your download](#verify-your-download)).
 
-**glibc ≥ 2.43, current distros only:** the AppImages, DEB, RPM and the pacman package are built on Ubuntu 26 / current
-Arch and need glibc 2.43 or newer, so they do not start on older distros such as Ubuntu 24.04 LTS or Debian 12. On an
-older distro, use the Flatpak, which brings its own runtime.
+**glibc, current distros only:** up to 1.0.1 the AppImages, DEB and RPM need glibc 2.43 or newer, so they do not start on Debian 13 (glibc 2.41).
+After 1.0.1 the slim AppImage, DEB, RPM and the pacman package (x86_64 only) start with glibc 2.41, so on Debian 13 too. The portable AppImage still needs glibc 2.43,
+because the WebKit it bundles comes from Fedora 44. On an older distro such as Ubuntu 24.04 LTS or Debian 12, use the Flatpak, which brings its own runtime.
 
 **RPM on rpm 6 (e.g. Fedora 44):** the RPM itself is not GPG-signed (as in v0.9.2), and rpm 6 rejects unsigned
 packages by default (`does not verify: no signature`). [Verify the file](#verify-your-download) first. Then install the dependencies from your
@@ -214,6 +214,18 @@ Tested 2026-10-03 on fresh Ubuntu 26.04 LTS and Fedora 44 with Rust 1.98.0
    cargo build --release --locked   # -> target/release/opensidian
    ```
 
+### Packaging for a distribution
+If your package manager does the updates, leave the in-app update check out of the build:
+
+```sh
+AUTO_UPDATE_FEATURE=false cargo build --release --locked
+```
+
+`AUTO_UPDATE_FEATURE` is read at build time only and is `true` when unset. With `false` the
+update check is not compiled in: no request to GitHub for new releases, no "Check for updates"
+button and no switch for it in Settings. An `updateAuto` key in `~/.opensidian.json` is ignored.
+Set it for `cargo test` too if the package runs the tests. Any other value stops the build.
+
 ## Nix
 The repo ships a flake (Nix 2.4+). It pins nixpkgs unstable and builds with
 `--locked` against `src-tauri/Cargo.lock`, so the toolchain and every crate
@@ -240,10 +252,15 @@ GPL-3.0-or-later ([LICENSE](LICENSE)). Read [THIRD-PARTY.md](THIRD-PARTY.md) bef
 Most Obsidian community themes work as they are. Ships with **AnuPpuccin** (default), **Material Gruvbox**,
 **Minimal** and **Solarized**, unmodified ([THIRD-PARTY.md](THIRD-PARTY.md)).
 
+Sixteen more are made for Opensidian, each dark and light: **Azulejo**, **Breathe**, **Colors**, **De Stijl**,
+**Inference**, **Kundalini**, **Lily Pond**, **Pragmatic Curve**, **Pragmatic Edge**, **Sage**, **Seigaiha**, **Swell**,
+**Tide & Clay**, **Zen**, **Zenburn** and **eInk**. A vault that lacks one of the twenty gets it when you open the vault;
+a theme file that is already there is never overwritten, even if it is another theme of the same name. Zenburn uses the colours of Jani Nurminen's Vim scheme ([THIRD-PARTY.md](THIRD-PARTY.md)).
+
 To add one, put its `manifest.json` and `theme.css` in `<vault>/.obsidian/themes/<Name>/` (folder name =
 `"name"` in the manifest) and pick it in **Settings ▸ Appearance ▸ Themes**. CSS snippets go in
 `.obsidian/snippets/`. Both reload live. A broken theme shows greyed out with the reason, and the app
-stays on AnuPpuccin.
+stays on AnuPpuccin. In the command palette, the arrow keys preview the "Use theme" rows; Enter keeps one, Escape goes back.
 
 ## Community plugins
 Off by default. Each vault starts in restricted mode: no community plugin code runs.
@@ -282,6 +299,10 @@ still works.
 Secret Service: gnome-keyring, KWallet or KeePassXC. Secrets are never written to a file. Without
 a running keyring, secret storage reports that it is unsupported and those plugins cannot save
 secrets.
+
+## Agent prompts
+Notes in the vault folder `agent/prompts` are commands in the Agent's prompt box: `/summarize` sends the text of
+`agent/prompts/summarize.md`. Details: [docs/agent-prompts.md](docs/agent-prompts.md).
 
 ## MCP (agent access)
 Off by default, per vault. **Settings ▸ MCP ▸ MCP for this vault** lets a program you run (an AI agent, through the

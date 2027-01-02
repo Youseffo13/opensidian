@@ -207,7 +207,7 @@
       if (node.isEditing) return;
       for (const o of [...host.querySelectorAll(":scope > .markdown-embed-content, :scope > .canvas-node-placeholder, :scope > .markdown-embed-link")]) o.remove();
       if (src == null) {
-        mk("div", "canvas-node-placeholder", host).textContent = "Unable to find “" + sub.replace(/^#/, "") + "” in " + p.split("/").pop().replace(/\.md$/i, "");
+        mk("div", "canvas-node-placeholder", host).textContent = I18N.t("sub-missing", { sub: sub.replace(/^#/, ""), name: p.split("/").pop().replace(/\.md$/i, "") });
         node._cvf.out = null; node._cvf.md = "none"; ping(ctx); return;
       }
       const out = mk("div", "markdown-embed-content markdown-rendered cvf-note");
@@ -221,7 +221,7 @@
     }).catch(e => {
       console.error("[canvas] note card:", e);
       if (node._cvfSeq !== seq || node._gone || node.isEditing) return;
-      host.textContent = ""; mk("div", "canvas-node-placeholder", host).textContent = p + " — could not be read";
+      host.textContent = ""; mk("div", "canvas-node-placeholder", host).textContent = I18N.t("cv-unreadable", { path: p });
       node._cvf.md = "none"; node._cvfErr = String(e && e.message || e).slice(0, 60); ping(ctx);
     });
     if (child) {
@@ -296,14 +296,14 @@
     const box = node.containerEl;
     box.addEventListener("focusout", e => {          // the focus left the card (the board, another card): the edit ends
       if (!isNote() || !node.isEditing || (e.relatedTarget && box.contains(e.relatedTarget))) return;
-      setTimeout(() => { if (node.isEditing && !box.contains(document.activeElement)) try { node.stopEditing(); } catch (err) { console.error(err); } }, 0);
+      setTimeout(() => { if (node.isEditing && !box.contains(Cur.active)) try { node.stopEditing(); } catch (err) { console.error(err); } }, 0);
     });
     box.addEventListener("keydown", e => { if (isNote() && node.isEditing && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); node.stopEditing(); try { node.canvas.wrapperEl.focus({ preventScroll: true }); } catch (_) {} } });
     box.addEventListener("dblclick", e => { if (isNote() && !node.isEditing && node.contentEl.contains(e.target) || e.target === node.blockerEl) node._cvfDbl = [e.clientX, e.clientY]; }, true);
     box.addEventListener("pointerdown", e => {
       if (!isNote() || node.isEditing || e.button !== 0 || !sel()) return;
       const o = node._cvf.out;
-      const hit = o && document.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest("a.wiki, a.internal-link")).find(a => a && o.contains(a));
+      const hit = o && box.ownerDocument.elementsFromPoint(e.clientX, e.clientY).map(x => x.closest && x.closest("a.wiki, a.internal-link")).find(a => a && o.contains(a));
       if (!hit) return;
       e.stopPropagation(); e.preventDefault();
       const t = (hit.dataset.note || hit.getAttribute("data-href") || hit.textContent || "") + (hit.dataset.anchor ? "#" + hit.dataset.anchor : "");
@@ -359,7 +359,7 @@
     node._cvf = { kind: "canvas", s };
     Promise.resolve(G("cvEmbedPaint")(s, link)).catch(e => console.error("[canvas] canvas card:", e)).then(() => {
       if (node._cvfSeq !== seq || node._gone) return;
-      if (!s.isConnected) { host.textContent = ""; mk("div", "canvas-node-placeholder", host).textContent = p + " — could not be read"; }
+      if (!s.isConnected) { host.textContent = ""; mk("div", "canvas-node-placeholder", host).textContent = I18N.t("cv-unreadable", { path: p }); }
       ping(ctx);
     });
     wireOpen(node, ctx);
@@ -427,7 +427,7 @@
     for (const ev of ["dblclick", "wheel", "keyup"]) host.addEventListener(ev, e => e.stopPropagation(), { passive: true });
     host.addEventListener("focusout", e => {
       if (e.relatedTarget && host.contains(e.relatedTarget)) return;
-      setTimeout(() => { const st = node._cvfEd; if (st && st.host === host && !host.contains(document.activeElement)) node.stopEditing(); }, 0);
+      setTimeout(() => { const st = node._cvfEd; if (st && st.host === host && !host.contains(Cur.active)) node.stopEditing(); }, 0);
     });
     setTimeout(() => {
       try { em.cm.focus(); const L = em.cm.state.doc.length; em.cm.dispatch({ selection: { anchor: L } }); } catch (_) {}
@@ -443,7 +443,7 @@
     node._cvfEd = null;
     let v = node.data.text;
     try { v = st.em.get(); } catch (_) {}
-    const hadFocus = st.host.contains(document.activeElement);
+    const hadFocus = st.host.contains(Cur.active);
     node.isEditing = false;
     node.containerEl.classList.remove("is-editing");
     try { node.removeChild(st.child); } catch (e) { console.error(e); }   // the embed unloads: its CM6 view is destroyed
@@ -475,7 +475,7 @@
     } catch (_) {}
     return null;
   };
-  document.addEventListener("pointerdown", e => {
+  Cur.on("pointerdown", e => {
     const t = e.target, card = t && t.closest ? t.closest(".canvas-node[data-node-id]") : null;
     const text = !!(card && card.classList.contains("canvas-node-text")), lab = !!(card && t.closest(".canvas-node-label"));
     if (!card || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) { dpId = ""; return; }
@@ -491,7 +491,7 @@
     if (!text) {                                    // a file card: only a note card answers here (other kinds: canvas-cards.js)
       if (!node._cvf || node._cvf.kind !== "note") return;
       const o = node._cvf.out;                      // a second press on a link of the (now selected) card opens the link
-      if (!lab && o && document.elementsFromPoint(e.clientX, e.clientY).some(x => x.closest && o.contains(x) && x.closest("a.wiki, a.internal-link"))) return;
+      if (!lab && o && card.ownerDocument.elementsFromPoint(e.clientX, e.clientY).some(x => x.closest && o.contains(x) && x.closest("a.wiki, a.internal-link"))) return;
       e.stopPropagation(); e.preventDefault();
       dpEat = now;
       if (lab) { if (typeof node._cvfOpen === "function") node._cvfOpen(false); return; }
@@ -504,7 +504,7 @@
     e.stopPropagation(); e.preventDefault();
     node.startEditing();
   }, true);
-  document.addEventListener("dblclick", e => {
+  Cur.on("dblclick", e => {
     if (!dpEat || Date.now() - dpEat > 700) return;
     dpEat = 0;
     if (e.target && e.target.closest && e.target.closest(".canvas-wrapper, .canvas-node, .canvas-node-container")) e.stopPropagation();
@@ -517,8 +517,8 @@
     ST.hooked = app;
     app.workspace.on("canvas:node-menu", (menu, node) => {
       if (!menu || !node || !node.data || node.data.type !== "link" || (node.canvas && node.canvas.readonly)) return;
-      menu.addItem(i => i.setTitle("Copy URL").setIcon(MENU_ICON.copyUrl).onClick(() => { copyText(String(node.data.url || "")); refocus(node); }));
-      menu.addItem(i => i.setTitle("Change URL").setIcon(MENU_ICON.changeUrl).onClick(() => changeUrl(node)));
+      menu.addItem(i => i.setTitle(I18N.m("Copy URL")).setIcon(MENU_ICON.copyUrl).onClick(() => { copyText(String(node.data.url || "")); refocus(node); }));
+      menu.addItem(i => i.setTitle(I18N.m("Change URL")).setIcon(MENU_ICON.changeUrl).onClick(() => changeUrl(node)));
     });
   }
 
@@ -526,17 +526,17 @@
   function copyText(t) {
     ST.copyN++;
     let ok = false;
-    const back = document.activeElement;           // the copy textarea borrows focus; give it back (Escape, keys keep working)
+    const back = Cur.active;           // the copy textarea borrows focus; give it back (Escape, keys keep working)
     const ta = mk("textarea");
     ta.value = t; ta.setAttribute("readonly", "");
     ta.style.cssText = "position:fixed;left:-10000px;top:0;width:10px;height:10px;opacity:0";
-    document.body.appendChild(ta);
+    Cur.body.appendChild(ta);
     const on = e => { try { e.clipboardData.setData("text/plain", t); e.preventDefault(); ok = true; } catch (_) {} };
-    document.addEventListener("copy", on, true);
-    try { ta.focus(); ta.select(); ok = document.execCommand("copy") || ok; } catch (_) {}
-    document.removeEventListener("copy", on, true);
+    Cur.on("copy", on, true);
+    try { ta.focus(); ta.select(); ok = (ta.ownerDocument || document).execCommand("copy") || ok; } catch (_) {}
+    Cur.off("copy", on, true);
     ta.remove();
-    if (back && back !== document.body && back.isConnected && typeof back.focus === "function") try { back.focus({ preventScroll: true }); } catch (_) {}
+    if (back && back !== Cur.body && back.isConnected && typeof back.focus === "function") try { back.focus({ preventScroll: true }); } catch (_) {}
     if (!ok && navigator.clipboard && typeof navigator.clipboard.writeText === "function") navigator.clipboard.writeText(t).then(() => { ST.copyOk = 1; }, () => {});
     ST.copyOk = ok ? 1 : 0;
   }
@@ -546,7 +546,7 @@
     if (!X || !app || typeof X.Modal !== "function") return;
     const m = new X.Modal(app);
     m.modalEl.classList.add("cvf-url-prompt");
-    m.setTitle("Change URL");
+    m.setTitle(I18N.m("Change URL"));
     const input = mk("input", "", m.contentEl);
     input.type = "text"; input.spellcheck = false; input.value = String(node.data.url || "");
     const later = () => setTimeout(() => ping(node._ccCtx || node._cvfCtx || null) || bump(), 0);
@@ -557,7 +557,7 @@
         e.preventDefault();
         const v = String(input.value || "").trim();
         m.close();
-        if (!/^https?:\/\/[^\s/]+/i.test(v)) { notify("Canvas: not a web address — " + v); return; }
+        if (!/^https?:\/\/[^\s/]+/i.test(v)) { notify(I18N.t("cv-not-url", { url: v })); return; }
         if (v !== node.data.url && node.canvas && node.canvas.nodes.get(node.id) === node && !node.canvas.readonly) {
           node.data.url = v; node.renderContent(); node.canvas.requestSave();
         }
@@ -569,7 +569,7 @@
     setTimeout(() => { try { input.focus(); input.select(); } catch (_) {} later(); }, 0);
   }
   // the board keeps the keyboard after a menu action / prompt (Escape, Delete, undo keys reach it)
-  const refocus = node => { const w = node && node.canvas && node.canvas.wrapperEl; if (w) setTimeout(() => { if (w.isConnected && (!document.activeElement || document.activeElement === document.body)) try { w.focus({ preventScroll: true }); } catch (_) {} }, 0); };
+  const refocus = node => { const w = node && node.canvas && node.canvas.wrapperEl; if (w) setTimeout(() => { if (w.isConnected && (!Cur.active || Cur.active === Cur.body)) try { w.focus({ preventScroll: true }); } catch (_) {} }, 0); };
   const bump = () => { const u = G("updateTitle"); if (u) try { u(); } catch (_) {} };
   const notify = msg => { try { if (ST.X && ST.X.Notice) new ST.X.Notice(msg); } catch (_) {} };
 
@@ -592,8 +592,8 @@
     const box = view.errorEl, p = view.path;
     if (!box) return false;
     const b = mk("button", "cvf-ro-btn", box);
-    b.type = "button"; b.textContent = "Open read-only";
-    b.title = "Show the valid part of this canvas. Nothing is written to the file.";
+    b.type = "button"; b.textContent = I18N.t("cv-open-ro");
+    b.title = I18N.t("cv-open-ro-tip");
     b.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); openReadOnly(view, clean, skip, p, ctx); });
     ping(ctx);
     return true;
@@ -611,7 +611,7 @@
     box.classList.add("cvf-ro");
     const b = box.querySelector(".cvf-ro-btn"); if (b) b.remove();
     const msg = box.querySelector(".canvas-error-message");
-    if (msg) msg.textContent = "Read-only: " + skip + " edge" + (skip === 1 ? "" : "s") + " naming a missing card " + (skip === 1 ? "is" : "are") + " not shown. The file is never written.";
+    if (msg) msg.textContent = skip === 1 ? I18N.t("cv-ro-skip-one", { count: String(skip) }) : I18N.t("cv-ro-skip-other", { count: String(skip) });
     c.fitted = false;
     requestAnimationFrame(() => { if (view.path === p && c.wrapperEl.getBoundingClientRect().width) { c.fitted = true; c.zoomToFit(); } ping(ctx); });
     ping(ctx);
@@ -667,7 +667,7 @@
         const a = o && o.querySelector("a.wiki, a.internal-link");
         const lt = a ? (a.dataset.note || a.getAttribute("data-href") || a.textContent || "") + (a.dataset.anchor ? "#" + a.dataset.anchor : "") : "";
         t += " [cvfn:" + id + "|md=" + (o ? f.md : f.md === "rendered" ? "none" : f.md) + "|h=" + hs + "|src=" + src + "|ed=" + (n.isEditing ? 1 : 0) +
-             "|cm=" + (n.contentEl.querySelector(".cm-editor") ? 1 : 0) + "|fo=" + (n.contentEl.contains(document.activeElement) ? 1 : 0) +
+             "|cm=" + (n.contentEl.querySelector(".cm-editor") ? 1 : 0) + "|fo=" + (n.contentEl.contains(Cur.active) ? 1 : 0) +
              "|lk=" + (vis(a) ? ctr(a) : "-") + "|lt=" + (a ? esc(lt) || "-" : "-") + "|tx=" + esc((o || n.contentEl).textContent).slice(0, 160) + "]";
         continue;
       }
@@ -698,7 +698,7 @@
     { // a toast lying over the undo control (it takes the click): its centre, so a driver dismisses it like a user
       const u = v.canvas.controlsEl && v.canvas.controlsEl.querySelector(".mod-undo");
       if (vis(u)) {
-        const r = u.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        const r = u.getBoundingClientRect(), hit = Cur.doc.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
         const nt = hit && hit.closest ? hit.closest(".notice") : null;
         if (nt) t += " [cvfcover:" + ctr(nt) + "]";
       }

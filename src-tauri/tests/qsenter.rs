@@ -9,6 +9,9 @@
 //! fails `enter_replaces_the_active_tab`.
 #![cfg(target_os = "linux")]
 
+#[path = "support/i18n_en.rs"]
+mod i18n_en;
+
 use javascriptcore::{ContextExt, ExceptionExt, ValueExt};
 use std::path::PathBuf;
 
@@ -75,10 +78,14 @@ var DONE = '';
 fn ctx() -> javascriptcore::Context {
     let src = main_js();
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     ctx.evaluate(STUB);
     if let Some(e) = ctx.exception() { panic!("stub: {}", e.to_str()); }
-    let mk = src.lines().find(|l| l.starts_with("const modKey = ")).expect("const modKey not in ui/main.js");
-    ctx.evaluate(&mk.replacen("const ", "var ", 1));
+    for k in ["const modKey = ", "const winMod = "] {
+        let mk = src.lines().find(|l| l.starts_with(k)).unwrap_or_else(|| panic!("{k} not in ui/main.js"));
+        ctx.evaluate(&mk.replacen("const ", "var ", 1));
+    }
     for f in ["qsItems", "qsOpenNote", "qsOpenHow", "rowOpen", "openNewTab"] {
         let body = func(&src, f).unwrap_or_else(|| panic!("{f} not in ui/main.js"));
         ctx.evaluate(&body);

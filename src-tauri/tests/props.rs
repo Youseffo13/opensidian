@@ -12,6 +12,9 @@
 //!      (an emptied block goes); add appends before the fence or creates the block.
 #![cfg(target_os = "linux")]
 
+#[path = "support/i18n_en.rs"]
+mod i18n_en;
+
 use javascriptcore::{ContextExt, ExceptionExt, ValueExt};
 use std::path::PathBuf;
 
@@ -161,6 +164,8 @@ const CHECKS: &str = r##"(function () {
 fn properties_model_round_trip() {
     let src = std::fs::read_to_string(root().join("ui/props-model.js")).unwrap();
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     ctx.evaluate("var window = {};");
     ctx.evaluate(&src);
     if let Some(e) = ctx.exception() { panic!("props-model.js did not load: {}", e.to_str()); }
@@ -175,6 +180,8 @@ fn properties_model_round_trip() {
 #[test]
 fn properties_ui_loads_and_the_command_block_is_valid() {
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     ctx.evaluate("var window = {};");
     ctx.evaluate(&std::fs::read_to_string(root().join("ui/props-model.js")).unwrap());
     ctx.evaluate(&std::fs::read_to_string(root().join("ui/props.js")).unwrap());
@@ -201,6 +208,8 @@ fn properties_ui_loads_and_the_command_block_is_valid() {
 fn run_model(js: &str) {
     let src = std::fs::read_to_string(root().join("ui/props-model.js")).unwrap();
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     ctx.evaluate("var window = {};");
     ctx.evaluate(&src);
     if let Some(e) = ctx.exception() { panic!("props-model.js did not load: {}", e.to_str()); }

@@ -61,6 +61,8 @@
     let sel = null;
     if (!t.kind) {
       active.unsaved = bufDirty(g);
+      const c = typeof CMT !== "undefined" && CMT.active(t.name);   // #781: the comment the user is at
+      if (c) active.comment_id = c;
       if (t.mode !== "reading") sel = selection(g, active.path);
     }
     const c = t.utype === "canvas" ? boardOf(t) : null;
@@ -81,7 +83,7 @@
   const TYPING_MS = 1500, TYPING_WAIT_MS = 4000;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let typedAt = 0;
-  document.addEventListener("keydown", e => {
+  Cur.on("keydown", e => {
     const el = e.target;
     if (el && el.closest && el.closest("#main .cm-editor")) typedAt = Date.now();
   }, true);
@@ -153,7 +155,7 @@
   async function showLocal(it) {
     const center = String(it.path).replace(/\.md$/i, ""), is = t => t.kind === "lg" && t.center === center;
     if (!await front(is))   // an unlinked local graph, as "Split right" makes one: the tab the user has stays
-      await splitWith(fg(), "row", { kind: "lg", name: "Graph of " + center.split("/").pop(), center, depth: 1, inc: true, out: true, mode: "source", hist: [], hpos: 0 });
+      await splitWith(fg(), "row", { kind: "lg", name: lgName(center), center, depth: 1, inc: true, out: true, mode: "source", hist: [], hpos: 0 });
     const t = activeTab();
     return t && is(t) ? YES : no("the local graph did not open");
   }

@@ -70,8 +70,8 @@ green, or `draft-release` does not run.
 
 The SBOM is generated **in the release build environment**, not on the runner host: the
 `appimage` job of `release.yml` (x86_64 and aarch64) runs `packaging/ci/appimage-build.sh` with
-`SBOM_TAG=<tag>`, and inside that same digest-pinned ubuntu:26.04 container (snapshot.ubuntu.com
-apt pins), right after `cargo build`, it runs
+`SBOM_TAG=<tag>`, and inside its digest-pinned Fedora 44 container (`fedora-pkgset.lock.tsv`), right
+after the AppImages are made from the binary (compiled in Debian 13, #668), it runs
 
     scripts/supply-chain/sbom-local.sh --release --webkit native -v <ver> -t <tag> --arch <arch> \
       --bin src-tauri/target/release/opensidian --pkgset dist/pkgset-<ver>-<arch>.tsv
@@ -150,6 +150,14 @@ the SHA256SUMS block and the run URL.
 
 Publishing in step 4 also needs `--latest` if it should become the latest
 release (CI creates drafts with `--latest=false`).
+
+## Which builds carry the update check (#793)
+
+Everything we publish on GitHub and the website does: no package manager updates those files. Each
+build sets `AUTO_UPDATE_FEATURE=true` itself, and `packaging/ci/auto-update-check.sh on` fails the
+build if the binary lacks the check: `appimage-build.sh` (AppImages, deb, rpm), the Flatpak manifest,
+`macos.yml`, `windows.yml`. Builds a package manager updates set `false`: the AUR `PKGBUILD` and
+`flake.nix`.
 
 ## What the in-app update check requires of a release (#294)
 

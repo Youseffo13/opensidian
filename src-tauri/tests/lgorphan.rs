@@ -8,6 +8,9 @@
 //! ui/main.js in JavaScriptCore (as tabbm.rs), with the tab and paint calls stubbed.
 #![cfg(target_os = "linux")]
 
+#[path = "support/i18n_en.rs"]
+mod i18n_en;
+
 use javascriptcore::{ContextExt, ExceptionExt, ValueExt};
 use std::path::PathBuf;
 
@@ -56,6 +59,8 @@ fn func(src: &str, name: &str) -> String {
 fn ctx() -> javascriptcore::Context {
     let src = main_js();
     let ctx = javascriptcore::Context::new();
+    ctx.evaluate(include_str!("../../ui/curdoc.js"));   // #763: `Cur`, the focused window
+    i18n_en::load(&ctx);
     ctx.evaluate(
         "var LOG = [], REFRESHED = 0, rLeaf = null, state = {};\
          var LG = { kind: 'lg', name: 'Graph of Hub', center: 'Hub', hist: [] };\
@@ -71,9 +76,9 @@ fn ctx() -> javascriptcore::Context {
          async function splitWith(h, d, x) { LOG.push('split:' + h.id + ':' + d + ':' + x.name); }\
          function renderTabs() {} function updateTitle() {} function refreshTree() {} function refreshBm() {}\
          function hfMove() {} function setInlineTitle() {} function say() {}\
-         var PLGNM = null, PLGNW = null, mruList = [], window = {};",
+         var OS_MAC = false, PLGNM = null, PLGNW = null, mruList = [], window = {};",
     );
-    for name in ["lgOrphan", "lgMod"] {        // one-line arrow consts: var, so later evaluate calls see them
+    for name in ["modKey", "winMod", "lgOrphan", "lgMod"] {        // one-line arrow consts: var, so later evaluate calls see them
         let l = src.lines().find(|l| l.starts_with(&format!("const {name} = "))).unwrap_or_else(|| panic!("const {name} not in ui/main.js"));
         ctx.evaluate(&l.replacen("const", "var", 1));
         if let Some(e) = ctx.exception() { panic!("{name} did not load: {}", e.to_str()); }

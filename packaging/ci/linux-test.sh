@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # LINUX PR TEST STAGE (.github/workflows/linux.yml): the full cargo test + a build of src-tauri,
-# inside the SAME pinned build environment the release AppImages are built in.
+# inside the SAME pinned Fedora 44 environment the release AppImages are bundled in (the release binary itself
+# is compiled in Debian 13 since #668; linux.yml job glibc-floor builds it that way).
 #   linux-test.sh <opensidian-tree>        (needs podman + curl on the host; host arch = uname -m)
 # Env = packaging/ci/fedora-env.sh (fedport 2026-11-28), exactly as packaging/ci/appimage-build.sh uses
 #   it: the digest-pinned Fedora 44 OCI image + EVERY rpm of packaging/ci/fedora-pkgset.lock.tsv
@@ -14,6 +15,9 @@
 #        src-tauri/mcp-core (its own Cargo.lock; a path dependency, so the app run never runs its tests), then
 #        cargo build --locked --profile devfast  (a build that does not reuse the test profile).
 #        Then packaging/ci/bases-dchecks.sh on the test log: Bases D-1..D-7 named tests ran + passed.
+# ONLY=bases (linux.yml job bases-aarch64, #785): same pinned env, but only the lib, bases_corpus and bases_fuzz test
+#        targets, debug, with the cargo DEFAULT test-thread stack (RUST_MIN_STACK unset). Gate: rc 0 AND the named deep-nesting
+#        YAML tests ran and passed. No floors, no mcp-core, no devfast build.
 # Gate:  cargo test rc must be 0 AND the passed counts must reach the floors (a run that silently
 #        lost tests fails): TOTAL_MIN (all test binaries + doctests) and LIB_MIN (the crate unittests: the src/main.rs test binary).
 #        mcp-core: its own rc must be 0 and its passed count must reach MCORE_MIN (all its test binaries).
@@ -29,6 +33,8 @@ say(){ echo "[$(date +%H:%M:%S)] [linux-test] $*"; }
 die(){ say "FAIL: $*"; exit 1; }
 TOTAL_MIN=${TOTAL_MIN:-669} LIB_MIN=${LIB_MIN:-592} MCORE_MIN=${MCORE_MIN:-373}
 case "$TOTAL_MIN$LIB_MIN$MCORE_MIN" in *[!0-9]*) die "TOTAL_MIN/LIB_MIN/MCORE_MIN must be integers";; esac
+ONLY=${ONLY:-}
+case "$ONLY" in ''|bases) ;; *) die "ONLY must be empty or bases";; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 AB=$HERE/appimage-build.sh; FE=$HERE/fedora-env.sh
 [ -s "$AB" ] && [ -s "$FE" ] || die "missing $AB or $FE"
@@ -68,7 +74,7 @@ echo "$RSHA  $RT" | sha256sum -c - || die "rust $RUST $TGT tarball sha256 mismat
 say "rust $RUST $TGT sha256 $RSHA (manifest $RUST_MANIFEST_SHA256)"
 
 rc=0
-podman run --rm --network=host -e ARCH="$ARCH" -e TGT="$TGT" -e RUST="$RUST" -e IMGREF="$IMG" \
+podman run --rm --network=host -e ARCH="$ARCH" -e TGT="$TGT" -e RUST="$RUST" -e IMGREF="$IMG" -e ONLY="$ONLY" \
   -v "$RPMS":/rpms:ro -v "$T":/w -v "$OUT":/out -v "$RT":/rust.tar.xz:ro -w /w "$IMG" bash -euo pipefail -c '
   say(){ echo "[$(date +%H:%M:%S)] [linux-test/fc44] $*"; }
   say "$(cat /etc/fedora-release) $(uname -m)"
@@ -84,6 +90,12 @@ podman run --rm --network=host -e ARCH="$ARCH" -e TGT="$TGT" -e RUST="$RUST" -e 
   useradd -m -U -s /bin/bash tst
   mkdir -p /out/cargo-home /out/target && chown -R tst:tst /w /out
   cd /w/src-tauri
+  if [ "$ONLY" = bases ]; then
+    say "cargo test --locked --no-fail-fast --lib --test bases_corpus --test bases_fuzz (debug, default thread stack)"
+    trc=0; runuser -u tst -- env -u RUST_MIN_STACK HOME=/home/tst PATH="$PATH" CARGO_HOME=/out/cargo-home CARGO_TARGET_DIR=/out/target TMPDIR=/tmp CARGO_TERM_COLOR=never cargo test --locked --no-fail-fast --lib --test bases_corpus --test bases_fuzz > /out/cargo-test.log 2>&1 || trc=$?
+    echo "$trc" > /out/test.rc; say "cargo test rc=$trc"
+    chown -R 0:0 /w /out; rm -rf /out/target /out/cargo-home; exit 0
+  fi
   say "cargo test --locked --no-fail-fast (as $(id tst))"
   trc=0; runuser -u tst -- env HOME=/home/tst PATH="$PATH" CARGO_HOME=/out/cargo-home CARGO_TARGET_DIR=/out/target TMPDIR=/tmp CARGO_TERM_COLOR=never cargo test --locked --no-fail-fast > /out/cargo-test.log 2>&1 || trc=$?
   echo "$trc" > /out/test.rc; say "cargo test rc=$trc"
@@ -93,17 +105,35 @@ podman run --rm --network=host -e ARCH="$ARCH" -e TGT="$TGT" -e RUST="$RUST" -e 
   echo "$mrc" > /out/mcp-core-test.rc; say "mcp-core cargo test rc=$mrc"
   chown -R 0:0 /w /out
   say "cargo build --locked --profile devfast"
-  brc=0; cargo build --locked --profile devfast > /out/cargo-build.log 2>&1 || brc=$?
+  brc=0; AUTO_UPDATE_FEATURE=true cargo build --locked --profile devfast > /out/cargo-build.log 2>&1 || brc=$?
   echo "$brc" > /out/build.rc; say "cargo build rc=$brc"; tail -3 /out/cargo-build.log
   [ "$brc" = 0 ] && ls -l /out/target/devfast/opensidian && sha256sum /out/target/devfast/opensidian || true
   # kept for the `arch` job (linux.yml): it packages THIS binary with packaging/ci/arch-build.sh to
   # exercise the pacman recipe on every push. A devfast build is enough there — the release wrap
   # always packages src-tauri/target/release/opensidian (the AppImage binary, one sha).
   [ "$brc" = 0 ] && cp /out/target/devfast/opensidian /out/opensidian-devfast || true
+  # #793: the distribution build (no update check): it compiles, and the binary carries none of it
+  if [ "$brc" = 0 ]; then
+    say "AUTO_UPDATE_FEATURE=false cargo build --locked --profile devfast"
+    cp /out/target/devfast/opensidian /tmp/opensidian-default
+    { AUTO_UPDATE_FEATURE=false cargo build --locked --profile devfast && bash ../packaging/ci/auto-update-check.sh on /tmp/opensidian-default && bash ../packaging/ci/auto-update-check.sh off /out/target/devfast/opensidian; } > /out/auto-update-off.log 2>&1 || brc=$?
+    echo "$brc" > /out/build.rc; say "auto-update-off rc=$brc"; tail -8 /out/auto-update-off.log
+  fi
   rm -rf /out/target /out/cargo-home   # nothing else of this run survives it
 ' || rc=$?
 [ "$rc" = 0 ] || die "container stage rc=$rc"
 L=$OUT/cargo-test.log; [ -s "$L" ] || die "no cargo test log"
+if [ "$ONLY" = bases ]; then
+  ok=1; TRC=$(cat "$OUT/test.rc")
+  { echo "arch=$ARCH only=bases cargo_test_rc=$TRC"; grep -hE "^test result:|^ *Running |has overflowed its stack|^test .* FAILED\$|panicked at" "$L" || true; } | tee "$OUT/summary.txt"
+  for t in bases::yaml::tests::bases_yaml_depth_cap_no_overflow bases_corpus_1246 bases_yaml_fuzz_smoke \
+    bases::yaml::tests::bases_yaml_depth_cap_small_stack bases_base_too_deep_is_an_error bases_frontmatter_too_deep_is_ignored; do
+    if grep -qE "^test $t \.\.\. ok\$" "$L"; then echo "ok   $t"; else echo "FAIL $t"; ok=0; fi
+  done | tee -a "$OUT/summary.txt"
+  grep -q "^FAIL " "$OUT/summary.txt" && ok=0
+  [ "$TRC" = 0 ] && [ "$ok" = 1 ] || die "Bases YAML tests ($ARCH, debug, default stack)"
+  say "PASS: Bases YAML tests ($ARCH, debug, default stack)"; exit 0
+fi
 M=$OUT/mcp-core-test.log; [ -s "$M" ] || die "no mcp-core cargo test log"
 TRC=$(cat "$OUT/test.rc"); BRC=$(cat "$OUT/build.rc"); MRC=$(cat "$OUT/mcp-core-test.rc")
 # counts: per test binary (each "Running ..."/"Doc-tests ..." section) only its LAST "test result:" line
@@ -115,7 +145,7 @@ sect() { awk '/^ *(Running|Doc-tests) /{if(n!="")print n" "p; n=$0; p=0; next}
   END{if(n!="")print n" "p}' "$1"; }
 TOTAL=$(sect "$L" | awk '{s+=$NF} END{print s+0}')
 FAILED=$(awk '/^test result:/{for(i=1;i<=NF;i++) if($(i+1)=="failed;") s+=$i} END{print s+0}' "$L")
-LIB=$(sect "$L" | awk '/Running unittests src\/main.rs /{print $NF; exit}')
+LIB=$(sect "$L" | awk '/Running unittests src\/main.rs / && !d{print $NF; d=1}')
 LIB=${LIB:-0}
 MCORE=$(sect "$M" | awk '{s+=$NF} END{print s+0}')
 MFAILED=$(awk '/^test result:/{for(i=1;i<=NF;i++) if($(i+1)=="failed;") s+=$i} END{print s+0}' "$M")
@@ -124,14 +154,14 @@ MFAILED=$(awk '/^test result:/{for(i=1;i<=NF;i++) if($(i+1)=="failed;") s+=$i} E
   echo "mcp_core_test_rc=$MRC passed_mcp_core=$MCORE failed_mcp_core=$MFAILED floor=$MCORE_MIN"
   echo "cargo_build_devfast_rc=$BRC"
   grep -hE '^test .* FAILED$|^failures:$|panicked at' "$L" "$M" | head -40 || true; } | tee "$OUT/summary.txt"
-grep -hE '^test result:|Running ' "$L" "$M" | sed 's/^/    /' | head -100
+grep -hE '^test result:|Running ' "$L" "$M" | sed -n '1,100s/^/    /p'
 ok=1
 [ "$TRC" = 0 ] || { say "FAIL: cargo test rc=$TRC ($FAILED failed)"; ok=0; }
 [ "$TOTAL" -ge "$TOTAL_MIN" ] || { say "FAIL: $TOTAL tests passed < floor $TOTAL_MIN"; ok=0; }
 [ "$LIB" -ge "$LIB_MIN" ] || { say "FAIL: unit (src/main.rs) $LIB passed < floor $LIB_MIN"; ok=0; }
 [ "$MRC" = 0 ] || { say "FAIL: mcp-core cargo test rc=$MRC ($MFAILED failed)"; ok=0; }
 [ "$MCORE" -ge "$MCORE_MIN" ] || { say "FAIL: mcp-core $MCORE tests passed < floor $MCORE_MIN"; ok=0; }
-[ "$BRC" = 0 ] || { say "FAIL: cargo build --profile devfast rc=$BRC"; tail -40 "$OUT/cargo-build.log"; ok=0; }
+[ "$BRC" = 0 ] || { say "FAIL: cargo build --profile devfast rc=$BRC (default or AUTO_UPDATE_FEATURE=false)"; tail -40 "$OUT/cargo-build.log"; [ ! -f "$OUT/auto-update-off.log" ] || tail -40 "$OUT/auto-update-off.log"; ok=0; }
 # Bases D-1..D-7 (SPEC §3): every deviation's named tests must have run and passed in this log
 bash "$HERE/bases-dchecks.sh" "$L" | tee "$OUT/bases-dchecks.txt"; [ "${PIPESTATUS[0]}" = 0 ] || { say "FAIL: Bases D-1..D-7 checks (bases-dchecks.txt)"; ok=0; }
 [ "$ok" = 1 ] || exit 1

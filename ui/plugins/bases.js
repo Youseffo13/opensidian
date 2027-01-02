@@ -79,7 +79,7 @@
        so a toolbar click that reaches no item handler is told apart from one whose menu never opened. Toolbar row only:
        other clicks are not recorded and never rebuild the census. */
     let lastDown = "-";
-    if (tbx && typeof document !== "undefined" && document.addEventListener) document.addEventListener("mousedown", e => {
+    if (tbx && typeof document !== "undefined" && document.addEventListener) Cur.on("mousedown", e => {
       for (const v of views) {
         const t = v.toolbar; if (!t || typeof t.getBoundingClientRect !== "function") continue;
         const r = t.getBoundingClientRect();
@@ -93,7 +93,7 @@
     class BasesView extends X.ItemView {
       constructor(leaf) {
         super(leaf);
-        this.navigation = true; this.icon = "lucide-table";
+        this.navigation = true; this.icon = "lucide-database";
         this.initBody(null);
       }
       /* goal bases-p5: the body shared by the leaf view and the embeds (BasesEmbed below): header + toolbar, notice,
@@ -101,6 +101,7 @@
          the note's scroller, BASES-UI-35) */
       initBody(e) {
         this.path = null; this.file = null; this.handle = null; this.viewName = e && e.view || null;
+        this.nav = null;    // { to }: the file a setState is opening here, until it is loaded (#695)
         this.meta = null; this.q = null; this.err = null; this.notice = null;
         this.firstMs = null; this.t0 = 0; this.seq = 0; this.busy = null; this.again = false;
         this.contentEl.classList.add("bases-view-content");
@@ -235,7 +236,7 @@
           bg.addEventListener("click", () => done(false));
           wrap.addEventListener("mousedown", e => e.stopPropagation());
           wrap.addEventListener("keydown", e => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); done(false); } });
-          document.body.appendChild(wrap);
+          Cur.body.appendChild(wrap);
           try { yes.focus(); } catch (_) {}
           changed();
         });
@@ -286,8 +287,12 @@
         // File recovery (FR-TYPES-11, stock: a .base gets history): opening a base in its view is its baseline snapshot,
         // as a note in an editor (main.js FR.opened) and a board (canvas.js). Without it, Bases ON (#682) left an
         // opened .base with no history at all, so the File recovery picker never offered it.
-        if (p !== this.path) { try { if (typeof FR !== "undefined" && FR) await FR.opened(p); } catch (_) {} }
-        await this.load(p);
+        // #695: this.path stays the OLD file until bases_open answers; nav names the new one from the first moment
+        const nav = this.nav = { to: p };
+        try {
+          if (p !== this.path) { try { if (typeof FR !== "undefined" && FR) await FR.opened(p); } catch (_) {} }
+          await this.load(p);
+        } finally { if (this.nav === nav) this.nav = null; }   // a newer setState owns it now
       }
       buildToolbar() {
         const tb = this.toolbar;
@@ -546,6 +551,7 @@
       }
       /*#census-fn*/
       censusG() {
+        const winOf = e => (e.ownerDocument && e.ownerDocument.defaultView) || Cur.win;   // #763: a view is measured in its own window
         if (!this.path || !this.contentEl || typeof this.contentEl.getBoundingClientRect !== "function") return "";
         const nm = s => String(s == null ? "" : s).trim().replace(/[\[\]|;,@\/\s]+/g, "_").slice(0, 40);
         const at = e => { const r = e.getBoundingClientRect(); return r && r.width > 0 && r.height > 0 ? Math.round(r.x + r.width / 2) + "," + Math.round(r.y + r.height / 2) : ""; };
@@ -560,8 +566,8 @@
         const hit = e => {
           if (typeof getComputedStyle !== "function") return true;
           const r = e.getBoundingClientRect(), cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-          if (cx < 0 || cy < 0 || cx > (window.innerWidth || 1e9) || cy > (window.innerHeight || 1e9)) return false;
-          for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+          if (cx < 0 || cy < 0 || cx > (winOf(e).innerWidth || 1e9) || cy > (winOf(e).innerHeight || 1e9)) return false;
+          for (let a = e.parentElement; a && a !== Cur.body; a = a.parentElement) {
             const cs = getComputedStyle(a);
             if (cs && /(auto|scroll|hidden)/.test(String(cs.overflowY) + String(cs.overflowX))) { const q = a.getBoundingClientRect(); if (cx < q.left || cx > q.right || cy < q.top || cy > q.bottom) return false; }
             if (m && a === m.dom) break;
@@ -609,13 +615,14 @@
         // cx = centres of the body cells that are IN VIEW (like btg mi=): inside the window and the scroll view,
         // below the sticky header and above a shown summary; rows in screen order (the virtual pool's DOM order is arbitrary)
         const cx = [];
+        const winOf = e => (e.ownerDocument && e.ownerDocument.defaultView) || Cur.win;
         const vw = this.table.el, vr = vw.getBoundingClientRect();
         const hd = this.table.head ? this.table.head.getBoundingClientRect() : null;
         const ft = vw.querySelector(".bases-table-summary");
         const fr = ft && !ft.hidden ? ft.getBoundingClientRect() : null;
         const top = Math.max(0, vr.top, hd && hd.height > 0 ? hd.bottom : 0);
-        const bot = Math.min(window.innerHeight || 1e9, vr.bottom, fr && fr.height > 0 ? fr.top : 1e9);
-        const lft = Math.max(0, vr.left), rgt = Math.min(window.innerWidth || 1e9, vr.right);
+        const bot = Math.min(winOf(vw).innerHeight || 1e9, vr.bottom, fr && fr.height > 0 ? fr.top : 1e9);
+        const lft = Math.max(0, vr.left), rgt = Math.min(winOf(vw).innerWidth || 1e9, vr.right);
         const rows = [];
         for (const tr of vw.querySelectorAll(".bases-tr")) {   // body rows only (parent .bases-tbody); no child combinator: the JSC test DOM has none
           const pa = tr.parentNode;
@@ -805,8 +812,13 @@
       const removed = new Set(f.removed || []), modified = new Set(f.modified || []);
       for (const v of [...views]) {
         if (!v.path) continue;
+        /* #695: the tab may be on its way to another file: this view is opening another base (v.path is still the old
+           one), or another view took the leaf while this loop awaited. An event for the file it LEAVES must not close
+           the tab or start work on it; the running open reads the new file from disk anyway */
+        const to = v.nav ? v.nav.to : v.path;
+        if (removed.has(to)) { try { if (v.leaf && v.leaf.view === v && v.leaf.detach) await v.leaf.detach(); } catch (e) { console.error("[bases] close removed:", e); } continue; }
+        if (to !== v.path) continue;
         if (ren.has(v.path)) { await v.renamed(ren.get(v.path)); continue; }
-        if (removed.has(v.path)) { try { if (v.leaf && v.leaf.detach) await v.leaf.detach(); } catch (e) { console.error("[bases] close removed:", e); } continue; }
         if (modified.has(v.path)) { await v.reapply(); continue; }
         await v.requery(true, false);
       }
