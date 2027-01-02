@@ -56,6 +56,9 @@
           cargoLock = ./src-tauri/Cargo.lock;
           strictDeps = true;
 
+          # Nix does the updates: leave the in-app update check out of the build (#793)
+          AUTO_UPDATE_FEATURE = "false";
+
           # Run cargo from src-tauri/ while the repo layout (ui/ for the
           # embedded frontend) stays intact around it.
           postUnpack = ''
@@ -145,6 +148,7 @@
         # sandbox than the Nix build environment grants, so `cargoTest` inside
         # a check derivation fails for environmental, not code, reasons.
         # Run tests from the dev shell: nix develop -c cargo test --locked
+        # (that tests the default build; the packaged one: AUTO_UPDATE_FEATURE=false nix develop -c ...)
 
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
